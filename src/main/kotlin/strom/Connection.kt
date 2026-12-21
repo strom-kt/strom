@@ -2,9 +2,11 @@ package strom
 
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelIterator
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 fun interface Input<out T> {
     operator fun iterator(): ChannelIterator<T>
@@ -34,7 +36,9 @@ class Connection<T> internal constructor(
     private val received = AtomicLong()
     private val pendingSends = AtomicInteger()
     private val pendingReceives = AtomicInteger()
-    @Volatile private var closed = false
+    private val lastSentAt = AtomicReference<Instant?>()
+    private val lastReceivedAt = AtomicReference<Instant?>()
+    @Volatile private var status = ChannelStatus.OPEN
 
     private fun discard(value: T) {
         outstanding.decrementAndGet()
@@ -53,6 +57,9 @@ class Connection<T> internal constructor(
             channel.send(value)
             sent.incrementAndGet()
             node.emitted.incrementAndGet()
+            val now = Instant.now()
+            lastSentAt.advanceTo(now)
+            node.lastProgressAt.advanceTo(now)
         } finally {
             pendingSends.decrementAndGet()
         }
@@ -78,6 +85,9 @@ class Connection<T> internal constructor(
                 outstanding.decrementAndGet()
                 received.incrementAndGet()
                 node.received.incrementAndGet()
+                val now = Instant.now()
+                lastReceivedAt.advanceTo(now)
+                node.lastProgressAt.advanceTo(now)
             }
         }
     }
@@ -91,19 +101,26 @@ class Connection<T> internal constructor(
     internal fun producerFinished() {
         if (finishedProducers.incrementAndGet() == producers.size) {
             channel.close()
-            closed = true
+            status = ChannelStatus.DRAINING
         }
     }
 
     internal fun cancel() {
+        if (status == ChannelStatus.DRAINING && outstanding.get() == 0L) return
+        status = ChannelStatus.CANCELLED
         channel.cancel()
         reservations.forEach { discard(it.next()) }
         reservations.clear()
-        closed = true
     }
 
-    internal fun snapshot() = ChannelSnapshot(
-        path, capacity, producers.map { it.path }, consumers.map { it.path },
-        sent.get(), received.get(), pendingSends.get(), pendingReceives.get(), closed, outstanding.get(),
-    )
+    internal fun snapshot(): ChannelSnapshot {
+        val state = status
+        val remaining = outstanding.get()
+        return ChannelSnapshot(
+            path, capacity, producers.map { it.path }, consumers.map { it.path },
+            sent.get(), received.get(), pendingSends.get(), pendingReceives.get(),
+            if (state == ChannelStatus.DRAINING && remaining == 0L) ChannelStatus.CLOSED else state,
+            remaining, lastSentAt.get(), lastReceivedAt.get(),
+        )
+    }
 }

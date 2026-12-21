@@ -19,7 +19,6 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -198,9 +197,9 @@ class ExecutionTest {
         assertFailsWith<CancellationException> { first.await() }
         assertEquals(Status.CANCELLED, first.snapshot().root.status)
         assertNull(first.snapshot().firstFailure)
-        assertTrue(first.snapshot().channel("queue").closed)
+        assertEquals(ChannelStatus.CANCELLED, first.snapshot().channel("queue").status)
         assertEquals(0L, first.snapshot().channel("queue").outstanding)
-        assertFalse(second.snapshot().channel("queue").closed)
+        assertEquals(ChannelStatus.OPEN, second.snapshot().channel("queue").status)
         release.complete(Unit)
         second.await()
         assertEquals(listOf(1, 2, 3), values)
@@ -235,7 +234,7 @@ class ExecutionTest {
             assertEquals(Status.FAILED, snapshot.root.status)
             assertEquals(Status.FAILED, snapshot.root.child("process").child("fail").status)
             assertEquals(Status.CANCELLED, snapshot.root.child("read").status)
-            assertTrue(snapshot.channel("queue").closed)
+            assertEquals(ChannelStatus.CANCELLED, snapshot.channel("queue").status)
             release.complete(Unit)
             sibling.await()
         }

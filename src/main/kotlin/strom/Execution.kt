@@ -22,7 +22,9 @@ class DagExecution internal constructor(
     val id: UUID = report.id
     suspend fun await() = job.await()
     fun cancel() = job.cancel()
-    fun snapshot() = ExecutionSnapshot(id, root.snapshot(), channels.map { it.snapshot() }, report.firstFailure.get())
+    fun snapshot() = ExecutionSnapshot(
+        id, root.snapshot(), channels.map { it.snapshot() }, report.firstFailure.get(), Instant.now(),
+    )
 }
 
 data class ExecutionSnapshot(
@@ -30,6 +32,7 @@ data class ExecutionSnapshot(
     val root: NodeSnapshot,
     val channels: List<ChannelSnapshot>,
     val firstFailure: Failure?,
+    val capturedAt: Instant,
 ) {
     fun channel(path: String) = channels.single { it.path == "${root.path}/$path" }
 }
@@ -54,6 +57,7 @@ internal class ExecutionReport {
 }
 
 enum class Status { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
+enum class ChannelStatus { OPEN, DRAINING, CLOSED, CANCELLED }
 
 class StageExecutionException(val stagePath: String, cause: CancellationException) :
     IllegalStateException("Stage $stagePath threw a cancellation exception while its worker was active", cause)
@@ -68,6 +72,7 @@ data class NodeSnapshot(
     val received: Long,
     val emitted: Long,
     val children: List<NodeSnapshot>,
+    val lastProgressAt: Instant?,
 ) {
     fun child(name: String) = children.single { it.path == "$path/$name" }
 }
@@ -81,10 +86,17 @@ data class ChannelSnapshot(
     val received: Long,
     val pendingSends: Int,
     val pendingReceives: Int,
-    val closed: Boolean,
+    val status: ChannelStatus,
     val outstanding: Long,
+    val lastSentAt: Instant?,
+    val lastReceivedAt: Instant?,
 ) {
     val estimatedDepth: Long get() = (sent - received).coerceIn(0L, capacity.toLong())
+}
+
+// Concurrent workers can publish their timestamps in a different order than they sampled them.
+internal fun AtomicReference<Instant?>.advanceTo(time: Instant) {
+    updateAndGet { previous -> if (previous == null || time > previous) time else previous }
 }
 
 internal class Node(val name: String, private val workers: Int = 0, val path: String = name) {
@@ -98,6 +110,7 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
     var operation: Stage? = null
     val received = AtomicLong()
     val emitted = AtomicLong()
+    val lastProgressAt = AtomicReference<Instant?>()
     private val active = AtomicInteger()
     @Volatile private var status = Status.PENDING
     @Volatile private var startedAt: Instant? = null
@@ -155,8 +168,11 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
         children.forEach { it.cancelPending() }
     }
 
-    fun snapshot(): NodeSnapshot = NodeSnapshot(
-        path, status, startedAt, finishedAt, workers, active.get(), received.get(), emitted.get(),
-        children.map { it.snapshot() },
-    )
+    fun snapshot(): NodeSnapshot {
+        val nested = children.map { it.snapshot() }
+        val progress = if (nested.isEmpty()) lastProgressAt.get() else nested.mapNotNull { it.lastProgressAt }.maxOrNull()
+        return NodeSnapshot(
+            path, status, startedAt, finishedAt, workers, active.get(), received.get(), emitted.get(), nested, progress,
+        )
+    }
 }

@@ -4,7 +4,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PipelineTest {
@@ -105,7 +104,7 @@ class PipelineTest {
         val snapshot = execution.snapshot()
         assertEquals(Status.COMPLETED, snapshot.root.child("resolve").child("lookup").status)
         assertEquals(Status.RUNNING, snapshot.root.child("resolve").status)
-        assertFalse(snapshot.channel("resolved").closed)
+        assertEquals(ChannelStatus.OPEN, snapshot.channel("resolved").status)
         assertTrue("cached:6" in jobs)
         release.complete(Unit)
         execution.await()
@@ -113,7 +112,7 @@ class PipelineTest {
         assertEquals(listOf(listOf(1, 3, 5), listOf(7)), batches)
         assertEquals(listOf("cached:2", "cached:4", "cached:6", "fetched:1", "fetched:3", "fetched:5", "fetched:7"), jobs.sorted())
         assertEquals(7L, execution.snapshot().channel("resolved").received)
-        assertTrue(execution.snapshot().channels.all { it.closed })
+        assertTrue(execution.snapshot().channels.all { it.status == ChannelStatus.CLOSED })
     }
 
     @Test

@@ -61,16 +61,20 @@ class Monitor(private val run: DagExecution) : AutoCloseable {
 
     private fun snapshotText() = buildString {
         val snapshot = run.snapshot()
-        appendLine("Execution ${snapshot.id} started ${snapshot.root.startedAt}")
+        appendLine("Execution ${snapshot.id} started ${snapshot.root.startedAt} capturedAt=${snapshot.capturedAt}")
         snapshot.firstFailure?.let { appendLine("Failure: ${it.path} ${it.exceptionType}: ${it.message}") }
         fun show(node: NodeSnapshot) {
-            appendLine("${node.path} ${node.status} workers=${node.activeWorkers}/${node.workers} received=${node.received} emitted=${node.emitted}")
+            append("${node.path} ${node.status} workers=${node.activeWorkers}/${node.workers}")
+            appendLine(" received=${node.received} emitted=${node.emitted} lastProgressAt=${node.lastProgressAt}")
             node.children.forEach(::show)
         }
         show(snapshot.root)
         appendLine()
         for (queue in snapshot.channels) {
-            appendLine("${queue.path} depth=${queue.estimatedDepth}/${queue.capacity} pendingSends=${queue.pendingSends} outstanding=${queue.outstanding} closed=${queue.closed}")
+            append("${queue.path} depth=${queue.estimatedDepth}/${queue.capacity} pendingSends=${queue.pendingSends}")
+            append(" pendingReceives=${queue.pendingReceives} outstanding=${queue.outstanding} status=${queue.status}")
+            append(" sent=${queue.sent} received=${queue.received}")
+            appendLine(" lastSentAt=${queue.lastSentAt} lastReceivedAt=${queue.lastReceivedAt}")
         }
     }
 

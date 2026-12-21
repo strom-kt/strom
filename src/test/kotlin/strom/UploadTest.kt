@@ -11,7 +11,6 @@ import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class UploadTest {
@@ -53,7 +52,7 @@ class UploadTest {
         testScheduler.runCurrent()
         assertEquals(2, started.size)
         assertEquals(Status.COMPLETED, execution.snapshot().root.child("results").status)
-        assertFalse(execution.snapshot().channel("files").closed)
+        assertEquals(ChannelStatus.OPEN, execution.snapshot().channel("files").status)
         releaseWriter.complete(Unit)
         releaseUploads.complete(Unit)
         execution.await()

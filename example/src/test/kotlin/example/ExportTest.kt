@@ -61,10 +61,19 @@ class ExportTest {
             val live = snapshot()
             assertTrue("catalog/resolve/fetch RUNNING" in live)
             assertTrue("catalog/upload RUNNING workers=2/2" in live)
-            assertTrue("catalog/files depth=2/2 pendingSends=1" in live)
+            val state = execution.snapshot()
+            val files = state.channel("files")
+            assertTrue("capturedAt=" in live)
+            assertTrue("lastProgressAt=${state.root.lastProgressAt}" in live)
+            val line = live.lineSequence().single { it.startsWith("catalog/files ") }
+            assertTrue("depth=2/2 pendingSends=1 pendingReceives=0" in line)
+            assertTrue("status=OPEN sent=4 received=2" in line)
+            assertTrue("lastSentAt=${files.lastSentAt} lastReceivedAt=${files.lastReceivedAt}" in line)
             release.complete(Unit)
             job.await()
-            assertTrue("catalog COMPLETED" in snapshot())
+            val done = snapshot()
+            assertTrue("catalog COMPLETED" in done)
+            assertTrue("status=CLOSED sent=12 received=12" in done)
         }
         assertEquals(12, started.distinct().size) // 11 partitions and one error report
     }

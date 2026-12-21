@@ -119,7 +119,30 @@ an abandoned queue after the workers return, `worker` is null and `path` names
 the stage. Concurrent failures can race; the first recorded failure is a starting
 point for investigation, not a guarantee of chronological order.
 
+## How fast is a run moving?
+
+Take two snapshots of the same execution. Divide the change in a channel's
+`received` counter by the elapsed seconds between the two `capturedAt` values.
+For example, 120 more messages in 3 seconds means 40 messages per second.
+Each batch counts as one message. `capturedAt` is the wall-clock time when
+sampling finished. Use a positive interval and compare counters from the same run.
+
 ## Where is a run stuck?
+
+`lastSentAt` records the last successful send and `lastReceivedAt` records when
+a consumer last took an item. Both start as null. A stage's `lastProgressAt`
+tracks the latest of those operations across its ports. A DAG reports the latest
+progress of its children. Waiting for a queue or processing a long request does
+not advance these timestamps.
+
+`ChannelSnapshot.status` replaces `closed`:
+
+| Status | Meaning |
+| --- | --- |
+| `OPEN` | Producers can still send. |
+| `DRAINING` | Producers finished but consumers still have items to take. |
+| `CLOSED` | Producers finished and consumers took all items. |
+| `CANCELLED` | The run stopped before the queue closed normally. |
 
 Inspect `run.snapshot().channel("numbers")`. A sustained full `estimatedDepth`
 with `pendingSends > 0` suggests downstream backpressure. `outstanding` counts
