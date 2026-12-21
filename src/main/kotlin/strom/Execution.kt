@@ -13,56 +13,80 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-class DagExecution internal constructor(
+public class DagExecution internal constructor(
     private val root: Node,
     private val channels: List<Connection<*>>,
     private val job: Deferred<Unit>,
     private val report: ExecutionReport,
 ) {
-    val id: UUID = report.id
-    suspend fun await() = job.await()
-    fun cancel() = job.cancel()
-    fun snapshot() = ExecutionSnapshot(
-        id, root.snapshot(), channels.map { it.snapshot() }, report.firstFailure.get(), Instant.now(),
+    public val id: UUID = report.id
+    public suspend fun await(): Unit = job.await()
+    public fun cancel(): Unit = job.cancel()
+    public fun snapshot(): ExecutionSnapshot = ExecutionSnapshot(
+        id = id,
+        root = root.snapshot(),
+        channels = channels.map { it.snapshot() },
+        firstFailure = report.firstFailure.get(),
+        cleanupFailures = report.cleanupFailures.get(),
+        capturedAt = Instant.now(),
     )
 }
 
-data class ExecutionSnapshot(
+public data class ExecutionSnapshot(
     val id: UUID,
     val root: NodeSnapshot,
     val channels: List<ChannelSnapshot>,
     val firstFailure: Failure?,
     val capturedAt: Instant,
+    val cleanupFailures: CleanupFailures = CleanupFailures(),
 ) {
-    fun channel(path: String) = channels.single { it.path == "${root.path}/$path" }
+    public fun channel(path: String): ChannelSnapshot = channels.firstOrNull { it.path == "${root.path}/$path" }
+        ?: throw NoSuchElementException("No channel at ${root.path}/$path")
 }
 
-data class Failure(
+public data class CleanupFailures(val count: Long = 0, val first: CleanupFailure? = null)
+
+public data class CleanupFailure(
+    val channelPath: String,
+    val exceptionType: String,
+    val message: String?,
+    val occurredAt: Instant,
+)
+
+public data class Failure(
     val stagePath: String,
     val worker: Int?,
     val exceptionType: String,
     val message: String?,
     val occurredAt: Instant,
 ) {
-    val path: String get() = if (worker == null) stagePath else "$stagePath/worker-$worker"
+    public val path: String get() = if (worker == null) stagePath else "$stagePath/worker-$worker"
 }
 
 internal class ExecutionReport {
     val id: UUID = UUID.randomUUID()
     val firstFailure = AtomicReference<Failure?>(null)
+    val cleanupFailures = AtomicReference(CleanupFailures())
+
+    fun recordCleanup(path: String, cause: Throwable) {
+        cleanupFailures.updateAndGet {
+            val first = it.first ?: CleanupFailure(path, cause.javaClass.name, cause.message, Instant.now())
+            CleanupFailures(it.count + 1, first)
+        }
+    }
 
     fun record(path: String, worker: Int?, cause: Throwable) {
         firstFailure.compareAndSet(null, Failure(path, worker, cause.javaClass.name, cause.message, Instant.now()))
     }
 }
 
-enum class Status { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
-enum class ChannelStatus { OPEN, DRAINING, CLOSED, CANCELLED }
+public enum class Status { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
+public enum class ChannelStatus { OPEN, DRAINING, CLOSED, CANCELLED }
 
-class StageExecutionException(val stagePath: String, cause: CancellationException) :
+public class StageExecutionException(public val stagePath: String, cause: CancellationException) :
     IllegalStateException("Stage $stagePath threw a cancellation exception while its worker was active", cause)
 
-data class NodeSnapshot(
+public data class NodeSnapshot(
     val path: String,
     val status: Status,
     val startedAt: Instant?,
@@ -74,10 +98,11 @@ data class NodeSnapshot(
     val children: List<NodeSnapshot>,
     val lastProgressAt: Instant?,
 ) {
-    fun child(name: String) = children.single { it.path == "$path/$name" }
+    public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path == "$path/$name" }
+        ?: throw NoSuchElementException("No stage or DAG at $path/$name")
 }
 
-data class ChannelSnapshot(
+public data class ChannelSnapshot(
     val path: String,
     val capacity: Int,
     val producers: List<String>,
@@ -91,7 +116,7 @@ data class ChannelSnapshot(
     val lastSentAt: Instant?,
     val lastReceivedAt: Instant?,
 ) {
-    val estimatedDepth: Long get() = (sent - received).coerceIn(0L, capacity.toLong())
+    public val estimatedDepth: Long get() = (sent - received).coerceIn(0L, capacity.toLong())
 }
 
 // Concurrent workers can publish their timestamps in a different order than they sampled them.

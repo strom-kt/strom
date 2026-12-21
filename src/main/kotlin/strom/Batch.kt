@@ -1,7 +1,7 @@
 package strom
 
-/** A single-worker stage. Only normal input exhaustion flushes a partial batch. */
-class Batch<T>(
+/** Each worker buffers independently and flushes its partial batch on normal input exhaustion. */
+public class Batch<T>(
     private val input: Input<T>,
     private val output: Output<List<T>>,
     private val size: Int,

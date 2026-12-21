@@ -5,81 +5,103 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-fun interface Stage {
-    suspend fun run()
+public fun interface Stage {
+    public suspend fun run()
 }
 
-fun dag(name: String, build: DagBuilder.() -> Unit) = Dag(name, build)
+public fun dag(name: String, build: DagBuilder.() -> Unit): Dag = Dag(name, build)
 
-class Dag internal constructor(val name: String, private val build: DagBuilder.() -> Unit) {
+public class Dag internal constructor(public val name: String, private val build: DagBuilder.() -> Unit) {
     /** Each start builds a fresh graph. The caller chooses the supervision boundary. */
-    fun start(scope: CoroutineScope): DagExecution {
+    public fun start(scope: CoroutineScope): DagExecution {
         val root = Node(name)
         val channels = mutableListOf<Connection<*>>()
-        DagBuilder(root, channels).apply(build)
+        val report = ExecutionReport()
+        DagBuilder(root, channels, report).apply(build)
         validate(channels)
 
-        val report = ExecutionReport()
-        val job = scope.async(CoroutineName("${report.id}/$name")) { root.execute(report) }
-        job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                root.cancelPending()
-                channels.forEach { it.cancel() }
+        fun abort() {
+            root.cancelPending()
+            for (channel in channels) {
+                try {
+                    channel.cancel()
+                } catch (failure: Exception) {
+                    // Kotlin wraps failures from buffered undelivered-element handlers.
+                    val cause = failure.cause
+                    if (cause is Error) throw cause
+                    report.recordCleanup(channel.path, failure)
+                }
             }
         }
+
+        var started = false
+        val job = scope.async(CoroutineName("${report.id}/$name")) {
+            started = true
+            try {
+                root.execute(report)
+            } catch (failure: Throwable) {
+                // Finish cleanup before a concurrent await() can observe a completed job.
+                abort()
+                throw failure
+            }
+        }
+        job.invokeOnCompletion { if (!started) abort() }
         return DagExecution(root, channels, job, report)
     }
 
-    suspend fun run() = coroutineScope { start(this).await() }
+    public suspend fun run(): Unit = coroutineScope { start(this).await() }
 }
 
 @DslMarker
-annotation class StromDsl
+public annotation class StromDsl
 
 @StromDsl
-class DagBuilder internal constructor(
+public class DagBuilder internal constructor(
     private val parent: Node,
     private val channels: MutableList<Connection<*>>,
+    private val report: ExecutionReport,
 ) {
     /** onUndelivered runs synchronously in an arbitrary context. It must not block or throw. */
-    fun <T> channel(
+    public fun <T> channel(
         name: String,
         capacity: Int = 64,
         onUndelivered: ((T) -> Unit)? = null,
     ): Connection<T> {
-        require(name.isNotBlank() && '/' !in name)
+        require(name.isNotBlank() && '/' !in name) {
+            "Invalid channel name '$name' in ${parent.path}: expected a nonblank name without '/'"
+        }
         require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
         val path = parent.path + "/" + name
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
-        return Connection(path, capacity, onUndelivered).also { channels.add(it) }
+        return Connection(path, capacity, onUndelivered, report).also { channels.add(it) }
     }
 
     /** Called once per execution. All workers share the returned stage. */
-    fun stage(name: String, workers: Int = 1, factory: StageBuilder.() -> Stage) {
+    public fun stage(name: String, workers: Int = 1, factory: StageBuilder.() -> Stage) {
         require(workers > 0) { "Stage $name needs at least one worker" }
         val node = parent.add(name, workers)
         node.operation = StageBuilder(node, channels).factory()
     }
 
     /** A nested DAG runs as part of its parent and shares its failure boundary. */
-    fun dag(name: String, build: DagBuilder.() -> Unit) {
-        DagBuilder(parent.add(name, 0), channels).apply(build)
+    public fun dag(name: String, build: DagBuilder.() -> Unit) {
+        DagBuilder(parent.add(name, 0), channels, report).apply(build)
     }
 }
 
 @StromDsl
-class StageBuilder internal constructor(
+public class StageBuilder internal constructor(
     private val node: Node,
     private val channels: List<Connection<*>>,
 ) {
-    fun <T> from(channel: Connection<T>): Input<T> {
+    public fun <T> from(channel: Connection<T>): Input<T> {
         checkPort(channel)
         channel.consumers.add(node)
         node.inputs.add(channel)
         return channel.input(node)
     }
 
-    fun <T> to(channel: Connection<T>): Output<T> {
+    public fun <T> to(channel: Connection<T>): Output<T> {
         checkPort(channel)
         channel.producers.add(node)
         node.outputs.add(channel)

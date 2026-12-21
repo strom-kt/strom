@@ -312,7 +312,31 @@ class ExecutionTest {
     }
 
     @Test
+    fun `a stage can run a separate DAG without adding it to its parent topology`() = runTest {
+        val values = mutableListOf<Int>()
+        val outer = dag("outer") {
+            stage("process") {
+                val inner = strom.dag("inner") {
+                    stage("save") { Stage { values.add(42) } }
+                }
+                Stage { inner.run() }
+            }
+        }.start(this)
+        outer.await()
+        assertEquals(listOf(42), values)
+        val snapshot = outer.snapshot()
+        assertEquals(listOf("outer/process"), snapshot.root.children.map { it.path })
+        val child = assertFailsWith<NoSuchElementException> { snapshot.root.child("inner") }
+        assertTrue("outer/inner" in child.message.orEmpty())
+        val channel = assertFailsWith<NoSuchElementException> { snapshot.channel("missing") }
+        assertTrue("outer/missing" in channel.message.orEmpty())
+    }
+
+    @Test
     fun `invalid wiring fails before workers start`() = runTest {
+        val invalid = dag("export") { channel<Int>("bad/name") }
+        val failure = assertFailsWith<IllegalArgumentException> { invalid.start(this) }
+        assertTrue("bad/name" in failure.message.orEmpty())
         val cycle = dag("cycle") {
             val a = channel<Int>("a")
             val b = channel<Int>("b")

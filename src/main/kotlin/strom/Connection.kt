@@ -8,21 +8,22 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-fun interface Input<out T> {
-    operator fun iterator(): ChannelIterator<T>
+public fun interface Input<out T> {
+    public operator fun iterator(): ChannelIterator<T>
 }
 
-fun interface Output<in T> {
-    suspend fun send(value: T)
+public fun interface Output<in T> {
+    public suspend fun send(value: T)
 }
 
-class AbandonedQueueException(val queuePath: String, message: String) : IllegalStateException(message)
+public class AbandonedQueueException(public val queuePath: String, message: String) : IllegalStateException(message)
 
 /** A queue owned by one execution. Only the runtime can close or cancel it. */
-class Connection<T> internal constructor(
-    val path: String,
-    val capacity: Int,
+public class Connection<T> internal constructor(
+    public val path: String,
+    public val capacity: Int,
     private val onUndelivered: ((T) -> Unit)?,
+    private val report: ExecutionReport,
 ) {
     internal val producers = mutableSetOf<Node>()
     internal val consumers = mutableSetOf<Node>()
@@ -42,7 +43,11 @@ class Connection<T> internal constructor(
 
     private fun discard(value: T) {
         outstanding.decrementAndGet()
-        onUndelivered?.invoke(value)
+        try {
+            onUndelivered?.invoke(value)
+        } catch (failure: Exception) {
+            report.recordCleanup(path, failure)
+        }
     }
 
     internal fun output(node: Node) = Output<T> { value ->

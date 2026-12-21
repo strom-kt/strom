@@ -24,14 +24,15 @@ class Export(
 ) {
     suspend fun run(directory: Path, onStart: (DagExecution) -> Unit = {}) {
         val workspace = createTempDirectory(directory, "staging-")
-        try {
+        val cleanup = AutoCloseable {
+            check(workspace.toFile().deleteRecursively()) { "Could not remove staging directory $workspace" }
+        }
+        cleanup.use {
             coroutineScope {
                 val execution = pipeline(workspace).start(this)
                 onStart(execution)
                 execution.await()
             }
-        } finally {
-            workspace.toFile().deleteRecursively()
         }
     }
 

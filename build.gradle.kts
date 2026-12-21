@@ -8,6 +8,7 @@ repositories {
 }
 
 kotlin {
+    explicitApi()
     jvmToolchain(17)
 }
 

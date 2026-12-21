@@ -48,9 +48,31 @@ val squares = dag("squares") {
 
 Call `squares.run()` to wait for completion, or `val run = squares.start(scope)` to
 inspect `run.snapshot()`, request cancellation with `run.cancel()` and wait with
-`run.await()`. Each start rebuilds the graph. The factory runs once per step;
+`run.await()`. Each start rebuilds the graph. The factory runs once per stage;
 all its workers call `run()` on the same stage, so keep worker state local or
 synchronize it. Output order can change.
+
+## What does Strom own?
+
+Strom validates the graph, starts workers and manages queue lifetimes. Kotlin
+propagates failures and cancellation through the caller's coroutine scope.
+Stages own their business logic, child coroutines and resources after delivery.
+Strom reports execution facts; the application chooses when to sample them,
+which failures to retry and how to log or alert.
+
+Inside a graph, `dag("resolve") { ... }` declares a nested DAG in the same
+execution. Inside a stage factory, qualify `strom.dag` to define a separate
+execution with its own queues and snapshot:
+
+```kotlin
+stage("process") {
+    val inner = strom.dag("inner") { stage("save") { Stage { save() } } }
+    Stage { inner.run() }
+}
+```
+
+The worker still waits for `inner.run()` and propagates its failures. The inner
+stages do not appear in the outer snapshot.
 
 ## Who receives each item?
 
@@ -65,8 +87,8 @@ archiver need every file, send each file to two separate queues instead.
 when every worker of every producer has returned successfully. A consumer can
 flush a partial batch after its loop. If the last consumer returns with buffered
 items or blocked sends, Strom throws `AbandonedQueueException` with the queue's
-`queuePath`. Producers can
-still finish cleanup after the last item is consumed, but further sends fail.
+`queuePath`. Producers can still finish cleanup after the last item is consumed,
+but further sends fail.
 Drain independent inputs concurrently when sequential reads could block a common producer.
 
 A worker failure stops the execution, including nested DAGs. If a worker's
@@ -98,6 +120,14 @@ Strom calls `onUndelivered` for discarded items, including rejected sends,
 cancelled pending sends that never reached a consumer, and items reserved by
 `hasNext()` but never taken. The callback runs synchronously and may run on
 different threads. Keep it fast, thread-safe, non-blocking and non-throwing.
+If a callback throws an `Exception`, Strom continues releasing other items and
+queues. JVM `Error`s can interrupt cleanup and are not counted here. Inspect
+`run.snapshot().cleanupFailures.count` and `.first` for the total and the first
+error's channel path, exception type, message and time. Strom does not retry
+releases or change the execution outcome. A handled send timeout can therefore
+leave cleanup errors even on a successful run. Use `start()` and retain the
+handle if you need these diagnostics.
+
 For blocking cleanup, such as deleting a temporary workspace, use a `finally`
 block around the run and an appropriate dispatcher instead.
 
