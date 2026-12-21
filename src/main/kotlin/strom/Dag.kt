@@ -19,14 +19,15 @@ class Dag internal constructor(val name: String, private val build: DagBuilder.(
         DagBuilder(root, channels).apply(build)
         validate(channels)
 
-        val job = scope.async(CoroutineName(name)) { root.execute() }
+        val report = ExecutionReport()
+        val job = scope.async(CoroutineName("${report.id}/$name")) { root.execute(report) }
         job.invokeOnCompletion { cause ->
             if (cause != null) {
                 root.cancelPending()
                 channels.forEach { it.cancel() }
             }
         }
-        return DagExecution(root, channels, job)
+        return DagExecution(root, channels, job, report)
     }
 
     suspend fun run() = coroutineScope { start(this).await() }
@@ -40,12 +41,17 @@ class DagBuilder internal constructor(
     private val parent: Node,
     private val channels: MutableList<Connection<*>>,
 ) {
-    fun <T> channel(name: String, capacity: Int = 64): Connection<T> {
+    /** onUndelivered runs synchronously in an arbitrary context. It must not block or throw. */
+    fun <T> channel(
+        name: String,
+        capacity: Int = 64,
+        onUndelivered: ((T) -> Unit)? = null,
+    ): Connection<T> {
         require(name.isNotBlank() && '/' !in name)
         require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
         val path = parent.path + "/" + name
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
-        return Connection<T>(path, capacity).also { channels.add(it) }
+        return Connection(path, capacity, onUndelivered).also { channels.add(it) }
     }
 
     /** Called once per execution. All workers share the returned stage. */
@@ -55,7 +61,8 @@ class DagBuilder internal constructor(
         node.operation = StageBuilder(node, channels).factory()
     }
 
-    fun subgraph(name: String, build: DagBuilder.() -> Unit) {
+    /** A nested DAG runs as part of its parent and shares its failure boundary. */
+    fun dag(name: String, build: DagBuilder.() -> Unit) {
         DagBuilder(parent.add(name, 0), channels).apply(build)
     }
 }
@@ -72,7 +79,7 @@ class StageBuilder internal constructor(
         return channel.input(node)
     }
 
-    fun <T> out(channel: Connection<T>): Output<T> {
+    fun <T> to(channel: Connection<T>): Output<T> {
         checkPort(channel)
         channel.producers.add(node)
         node.outputs.add(channel)

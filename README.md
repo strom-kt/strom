@@ -1,7 +1,26 @@
 # Strom
 
 Strom runs typed work queues and stages in the caller's Kotlin coroutine scope.
-Use JDK 17 and `./gradlew clean test` to run the examples.
+Use JDK 17 and `./gradlew clean test` to run the tests.
+
+## Try a catalog export
+
+Run `./gradlew :example:run` and open the printed `/snapshot` URL while the
+export runs. Refresh to see queues fill and drain. Try `./gradlew :example:run
+--args='4 1'` for four fetch workers and one uploader. Watch `catalog/files`:
+when the queue fills, the partition writer waits for the uploader.
+
+The [pipeline](example/src/main/kotlin/example/Export.kt) reads two generated
+ID files, serves cache hits immediately and fetches misses in batches of four.
+It writes five products per TSV file. Parse errors and missing IDs go to one
+`errors.log` with the input filename and line number. Fetch and upload simulate
+latency locally. The demo copies completed files to `example/build/catalog-*/uploads/`
+and stops the loopback HTTP server when the run ends. No credentials are needed.
+
+The [export tests](example/src/test/kotlin/example/ExportTest.kt) exercise the
+same pipeline with controlled delays, a blocked uploader and a storage failure.
+
+## Define a pipeline
 
 ```kotlin
 import strom.*
@@ -16,10 +35,10 @@ val squares = dag("squares") {
     val numbers = channel<Int>("numbers", capacity = 16)
     val results = channel<Int>("results", capacity = 8)
     stage("generate") {
-        val output = out(numbers)
+        val output = to(numbers)
         Stage { for (n in 1..100) output.send(n) }
     }
-    stage("square", workers = 4) { Square(from(numbers), out(results)) }
+    stage("square", workers = 4) { Square(from(numbers), to(results)) }
     stage("print") {
         val input = from(results)
         Stage { for (result in input) println(result) }
@@ -31,36 +50,90 @@ Call `squares.run()` to wait for completion, or `val run = squares.start(scope)`
 inspect `run.snapshot()`, request cancellation with `run.cancel()` and wait with
 `run.await()`. Each start rebuilds the graph. The factory runs once per step;
 all its workers call `run()` on the same stage, so keep worker state local or
-synchronize it. Workers compete for items. Output order can change.
+synchronize it. Output order can change.
+
+## Who receives each item?
+
+Workers compete for items even when they belong to different stages. If CPU
+and GPU stages both use `from(requests)`, each request goes to one worker.
+Strom guarantees no particular split between them. If both an uploader and an
+archiver need every file, send each file to two separate queues instead.
 
 ## Who closes the queue?
 
-`from` and `out` register edges during construction. Strom closes each queue
+`from` and `to` register edges during construction. Strom closes each queue
 when every worker of every producer has returned successfully. A consumer can
 flush a partial batch after its loop. If the last consumer returns with buffered
-items or blocked sends, Strom fails the run and names the queue. Producers can
+items or blocked sends, Strom throws `AbandonedQueueException` with the queue's
+`queuePath`. Producers can
 still finish cleanup after the last item is consumed, but further sends fail.
 Drain independent inputs concurrently when sequential reads could block a common producer.
 
-A worker failure stops the execution, including nested subgraphs. If a worker's
+A worker failure stops the execution, including nested DAGs. If a worker's
 own `withTimeout` expires while its job is active, Strom reports `FAILED` with
 the stage path and original exception. Cancelling the run or its parent instead
-reports `CANCELLED`. Launch
-independent executions under `supervisorScope` and handle each `await()` failure
+reports `CANCELLED`. Start independent executions under `supervisorScope` and handle each `await()` failure
 there. Parent cancellation still reaches them all. Send recoverable errors as
 ordinary data; fatal cancellation does not guarantee a final drain.
+
+Strom tracks delivery up to the point where a stage takes an item. The stage
+owns processing after that. For required parallel work, use `async` and
+`awaitAll()` inside `coroutineScope`, as in the merge example. A `launch` child
+can time out without failing its parent, even on the last item. Awaiting the
+child makes that timeout visible to the worker. Handle optional timeouts inside
+the stage, for example with `withTimeoutOrNull` and a fallback.
+
+## Who releases a resource?
+
+Calling `send(item)` transfers ownership to Strom, even if the call throws.
+The producer must not release the item in a catch block: a consumer may have
+already taken it. The consumer owns the item once `next()` returns, including
+inside a `for` loop. Release it in `finally` or transfer it to another queue.
+
+```kotlin
+val buffers = channel<Buffer>("buffers", capacity = 16, onUndelivered = pool::release)
+```
+
+Strom calls `onUndelivered` for discarded items, including rejected sends,
+cancelled pending sends that never reached a consumer, and items reserved by
+`hasNext()` but never taken. The callback runs synchronously and may run on
+different threads. Keep it fast, thread-safe, non-blocking and non-throwing.
+For blocking cleanup, such as deleting a temporary workspace, use a `finally`
+block around the run and an appropriate dispatcher instead.
+
+## Which worker failed?
+
+Kotlin propagates failures and cancels sibling coroutines. Strom records the
+first failure it observes in `run.snapshot().firstFailure`. This can be an
+exception that escapes your `Stage.run()` or a graph violation that Strom detects.
+Exceptions your stage handles internally never reach Strom.
+
+The snapshot includes the original exception type, message and time. Later
+cleanup errors cannot replace that first failure. Successful runs and ordinary
+cancellation leave `firstFailure` null.
+
+Worker paths such as `export/resolve/fetch/worker-2` are stable across runs.
+Strom prefixes each `CoroutineName` with the execution UUID, so the full name
+is `"${run.id}/${failure.path}"`. Workers are numbered from 1. If Strom detects
+an abandoned queue after the workers return, `worker` is null and `path` names
+the stage. Concurrent failures can race; the first recorded failure is a starting
+point for investigation, not a guarantee of chronological order.
 
 ## Where is a run stuck?
 
 Inspect `run.snapshot().channel("numbers")`. A sustained full `estimatedDepth`
-with `pendingSends > 0` suggests downstream backpressure. Counts are sampled
+with `pendingSends > 0` suggests downstream backpressure. `outstanding` counts
+items from send registration until the consumer calls `next()` or the item is
+discarded. It includes blocked sends, so it can exceed capacity. Counts are sampled
 independently; pending calls include in-flight operations, and cancelled queues
 can discard buffered values. Inspect `root.child("square")` on the snapshot for
-timestamps, worker counts and throughput counters. Subgraphs group stages in
-the same tree and share the execution's failure boundary.
+timestamps, worker counts and throughput counters. Calling `dag("resolve")`
+inside `dag("catalog")` groups its stages under `catalog/resolve` in the same
+snapshot tree. The nested DAG runs and fails with its parent.
 
 ## Executable examples
 
 - [PipelineTest](src/test/kotlin/strom/PipelineTest.kt): competing workers, cache hits bypassing batched misses, shared outputs and an error writer.
 - [ExecutionTest](src/test/kotlin/strom/ExecutionTest.kt): backpressure, concurrent runs, supervision, cancellation, multiple inputs, parallel producers and invalid graphs.
+- [OwnershipTest](src/test/kotlin/strom/OwnershipTest.kt): undelivered items during cancellation, iterator abandonment and rejected sends.
 - [UploadTest](src/test/kotlin/strom/UploadTest.kt): real temporary files and a simulated upload service. The uploader deletes files it receives; the application owns cleanup of unconsumed files on cancellation.

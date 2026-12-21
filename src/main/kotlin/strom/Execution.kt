@@ -11,20 +11,46 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class DagExecution internal constructor(
     private val root: Node,
     private val channels: List<Connection<*>>,
     private val job: Deferred<Unit>,
+    private val report: ExecutionReport,
 ) {
-    val id: UUID = UUID.randomUUID()
+    val id: UUID = report.id
     suspend fun await() = job.await()
     fun cancel() = job.cancel()
-    fun snapshot() = ExecutionSnapshot(id, root.snapshot(), channels.map { it.snapshot() })
+    fun snapshot() = ExecutionSnapshot(id, root.snapshot(), channels.map { it.snapshot() }, report.firstFailure.get())
 }
 
-data class ExecutionSnapshot(val id: UUID, val root: NodeSnapshot, val channels: List<ChannelSnapshot>) {
+data class ExecutionSnapshot(
+    val id: UUID,
+    val root: NodeSnapshot,
+    val channels: List<ChannelSnapshot>,
+    val firstFailure: Failure?,
+) {
     fun channel(path: String) = channels.single { it.path == "${root.path}/$path" }
+}
+
+data class Failure(
+    val stagePath: String,
+    val worker: Int?,
+    val exceptionType: String,
+    val message: String?,
+    val occurredAt: Instant,
+) {
+    val path: String get() = if (worker == null) stagePath else "$stagePath/worker-$worker"
+}
+
+internal class ExecutionReport {
+    val id: UUID = UUID.randomUUID()
+    val firstFailure = AtomicReference<Failure?>(null)
+
+    fun record(path: String, worker: Int?, cause: Throwable) {
+        firstFailure.compareAndSet(null, Failure(path, worker, cause.javaClass.name, cause.message, Instant.now()))
+    }
 }
 
 enum class Status { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
@@ -56,6 +82,7 @@ data class ChannelSnapshot(
     val pendingSends: Int,
     val pendingReceives: Int,
     val closed: Boolean,
+    val outstanding: Long,
 ) {
     val estimatedDepth: Long get() = (sent - received).coerceIn(0L, capacity.toLong())
 }
@@ -81,23 +108,28 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
         return Node(name, workers, "$path/$name").also { children.add(it) }
     }
 
-    suspend fun execute(): Unit {
+    suspend fun execute(report: ExecutionReport): Unit {
         startedAt = Instant.now()
         status = Status.RUNNING
         try {
             val stage = operation
             coroutineScope {
                 if (stage == null) {
-                    children.map { async(CoroutineName(it.path)) { it.execute() } }.awaitAll()
+                    children.map { child ->
+                        async(CoroutineName("${report.id}/${child.path}")) { child.execute(report) }
+                    }.awaitAll()
                 } else {
-                    List(workers) {
-                        async {
+                    List(workers) { index ->
+                        val worker = index + 1
+                        async(CoroutineName("${report.id}/$path/worker-$worker")) {
                             active.incrementAndGet()
                             try {
                                 stage.run()
-                            } catch (cause: CancellationException) {
-                                if (!isActive) throw cause
-                                throw StageExecutionException(path, cause)
+                            } catch (cause: Throwable) {
+                                if (cause is CancellationException && !isActive) throw cause
+                                report.record(path, worker, cause)
+                                if (cause is CancellationException) throw StageExecutionException(path, cause)
+                                throw cause
                             } finally {
                                 active.decrementAndGet()
                             }
@@ -110,6 +142,8 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
             status = Status.COMPLETED
         } catch (failure: Throwable) {
             status = if (failure is CancellationException) Status.CANCELLED else Status.FAILED
+            // Queue validation can fail after all workers have returned.
+            if (status == Status.FAILED && operation != null) report.record(path, null, failure)
             throw failure
         } finally {
             finishedAt = Instant.now()

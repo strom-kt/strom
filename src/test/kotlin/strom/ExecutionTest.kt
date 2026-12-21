@@ -2,10 +2,14 @@ package strom
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -18,13 +22,57 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ExecutionTest {
     @Test
+    fun `worker names distinguish concurrent runs and cleanup cannot overwrite the first failure`() = runTest {
+        val names = mutableListOf<String>()
+        val cleanupAttempts = mutableSetOf<String>()
+        val pipeline = dag("export") {
+            val ready = CompletableDeferred<Unit>()
+            dag("resolve") {
+                stage("fetch", workers = 2) {
+                    Stage {
+                        val name = currentCoroutineContext()[CoroutineName]!!.name
+                        names.add(name)
+                        if (name.endsWith("/worker-2")) {
+                            ready.await()
+                            error("fetch failed")
+                        }
+                        ready.complete(Unit)
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            cleanupAttempts.add(name)
+                            error("cleanup failed")
+                        }
+                    }
+                }
+            }
+        }
+        supervisorScope {
+            val runs = List(2) { pipeline.start(this) }
+            for (run in runs) {
+                val thrown = assertFailsWith<IllegalStateException> { run.await() }
+                assertEquals("fetch failed", thrown.message)
+                val failure = assertNotNull(run.snapshot().firstFailure)
+                assertEquals("export/resolve/fetch/worker-2", failure.path)
+                assertEquals(2, failure.worker)
+                assertEquals("fetch failed", failure.message)
+                assertEquals(IllegalStateException::class.java.name, failure.exceptionType)
+                assertTrue("${run.id}/${failure.path}" in names)
+                assertTrue("${run.id}/export/resolve/fetch/worker-1" in cleanupAttempts)
+            }
+            assertEquals(4, names.toSet().size)
+        }
+    }
+
+    @Test
     fun `a worker timeout fails the stage and preserves the timeout cause`() = runTest {
         val pipeline = dag("export") {
-            subgraph("resolve") {
+            dag("resolve") {
                 stage("fetch") { Stage { withTimeout(10) { awaitCancellation() } } }
             }
         }
@@ -33,10 +81,32 @@ class ExecutionTest {
             val failure = assertFailsWith<StageExecutionException> { execution.await() }
             assertTrue(failure.cause is TimeoutCancellationException)
             assertEquals("export/resolve/fetch", failure.stagePath)
+            assertEquals(TimeoutCancellationException::class.java.name, execution.snapshot().firstFailure?.exceptionType)
             val root = execution.snapshot().root
             assertEquals(Status.FAILED, root.status)
             assertEquals(Status.FAILED, root.child("resolve").child("fetch").status)
         }
+    }
+
+    @Test
+    fun `a required child timing out on the last item fails its stage`() = runTest {
+        val pipeline = dag("export") {
+            val items = channel<Int>("items")
+            stage("produce") { Generate(listOf(1), to(items)) }
+            stage("fetch") {
+                val input = from(items)
+                Stage {
+                    coroutineScope {
+                        async {
+                            for (item in input) withTimeout(10) { delay(100) }
+                        }.await()
+                    }
+                }
+            }
+        }
+        val failure = assertFailsWith<StageExecutionException> { pipeline.run() }
+        assertEquals("export/fetch", failure.stagePath)
+        assertTrue(failure.cause is TimeoutCancellationException)
     }
 
     @Test
@@ -52,7 +122,7 @@ class ExecutionTest {
     private suspend fun checkAbandonedQueue(capacity: Int) {
         val pipeline = dag("export") {
             val queue = channel<Int>("items", capacity)
-            stage("produce") { Generate(1..10, out(queue)) }
+            stage("produce") { Generate(1..10, to(queue)) }
             stage("takeOne") {
                 val input = from(queue)
                 Stage {
@@ -61,8 +131,16 @@ class ExecutionTest {
                 }
             }
         }
-        val failure = assertFailsWith<IllegalStateException> { withTimeout(1000) { pipeline.run() } }
-        assertTrue(failure.message.orEmpty().contains("export/items"))
+        supervisorScope {
+            val execution = pipeline.start(this)
+            val failure = assertFailsWith<AbandonedQueueException> { withTimeout(1000) { execution.await() } }
+            assertEquals("export/items", failure.queuePath)
+            if (capacity == 10) {
+                val origin = assertNotNull(execution.snapshot().firstFailure)
+                assertEquals("export/takeOne", origin.path)
+                assertNull(origin.worker)
+            }
+        }
     }
 
     @Test
@@ -70,7 +148,7 @@ class ExecutionTest {
         fun pipeline(sendAgain: Boolean) = dag("export") {
             val queue = channel<Int>("items", 1)
             stage("produce") {
-                val output = out(queue)
+                val output = to(queue)
                 Stage {
                     output.send(1)
                     delay(10)
@@ -83,7 +161,12 @@ class ExecutionTest {
             }
         }
         pipeline(false).run()
-        assertFailsWith<IllegalStateException> { pipeline(true).run() }
+        supervisorScope {
+            val execution = pipeline(true).start(this)
+            val failure = assertFailsWith<AbandonedQueueException> { execution.await() }
+            assertEquals("export/items", failure.queuePath)
+            assertEquals(0L, execution.snapshot().channel("items").outstanding)
+        }
     }
 
     @Test
@@ -92,7 +175,7 @@ class ExecutionTest {
         val values = mutableListOf<Int>()
         val pipeline = dag("export") {
             val queue = channel<Int>("queue", 1)
-            stage("read") { Generate(1..3, out(queue)) }
+            stage("read") { Generate(1..3, to(queue)) }
             stage("write") {
                 val input = from(queue)
                 Stage {
@@ -110,19 +193,24 @@ class ExecutionTest {
         assertEquals(1, live.root.child("read").activeWorkers)
         assertEquals(1L, live.channel("queue").estimatedDepth)
         assertEquals(1, live.channel("queue").pendingSends)
+        assertEquals(2L, live.channel("queue").outstanding)
         first.cancel()
         assertFailsWith<CancellationException> { first.await() }
         assertEquals(Status.CANCELLED, first.snapshot().root.status)
+        assertNull(first.snapshot().firstFailure)
         assertTrue(first.snapshot().channel("queue").closed)
+        assertEquals(0L, first.snapshot().channel("queue").outstanding)
         assertFalse(second.snapshot().channel("queue").closed)
         release.complete(Unit)
         second.await()
         assertEquals(listOf(1, 2, 3), values)
         val done = second.snapshot()
+        assertNull(done.firstFailure)
         assertEquals(Status.COMPLETED, done.root.status)
         assertNotNull(done.root.finishedAt)
         assertEquals(3L, done.root.child("write").received)
         assertEquals(0, done.channel("queue").pendingSends)
+        assertEquals(0L, done.channel("queue").outstanding)
     }
 
     @Test
@@ -130,8 +218,8 @@ class ExecutionTest {
         val release = CompletableDeferred<Unit>()
         val bad = dag("broken") {
             val queue = channel<Int>("queue", 0)
-            stage("read") { Generate(1..10, out(queue)) }
-            subgraph("process") {
+            stage("read") { Generate(1..10, to(queue)) }
+            dag("process") {
                 stage("fail") {
                     val input = from(queue)
                     Stage { for (value in input) error("bad $value") }
@@ -158,7 +246,7 @@ class ExecutionTest {
         lateinit var execution: DagExecution
         val parent = launch {
             execution = dag("outer") {
-                subgraph("inner") { stage("wait", workers = 3) { Stage { awaitCancellation() } } }
+                dag("inner") { stage("wait", workers = 3) { Stage { awaitCancellation() } } }
             }.start(this)
         }
         testScheduler.runCurrent()
@@ -178,8 +266,8 @@ class ExecutionTest {
             val right = channel<Int>("right", 0)
             val merged = channel<Int>("merged", 1)
             stage("split") {
-                val a = out(left)
-                val b = out(right)
+                val a = to(left)
+                val b = to(right)
                 Stage {
                     b.send(2)
                     a.send(1)
@@ -187,10 +275,12 @@ class ExecutionTest {
             }
             stage("merge") {
                 val inputs = listOf(from(left), from(right))
-                val output = out(merged)
+                val output = to(merged)
                 Stage {
                     coroutineScope {
-                        for (input in inputs) launch { for (item in input) output.send(item) }
+                        inputs.map { input ->
+                            async { for (item in input) output.send(item) }
+                        }.awaitAll()
                     }
                 }
             }
@@ -205,11 +295,11 @@ class ExecutionTest {
         val pipeline = dag("parallel") {
             val input = channel<Int>("input", 2)
             val output = channel<Int>("output", 2)
-            stage("first") { Generate(1..1000, out(input)) }
-            stage("second") { Generate(1001..2000, out(input)) }
+            stage("first") { Generate(1..1000, to(input)) }
+            stage("second") { Generate(1001..2000, to(input)) }
             stage("forward", workers = 8) {
                 val source = from(input)
-                val target = out(output)
+                val target = to(output)
                 Stage { for (item in source) target.send(item) }
             }
             stage("store") { Collect(from(output), values) }
@@ -227,13 +317,13 @@ class ExecutionTest {
         val cycle = dag("cycle") {
             val a = channel<Int>("a")
             val b = channel<Int>("b")
-            stage("one") { from(a); out(b); Stage { error("started") } }
-            stage("two") { from(b); out(a); Stage { error("started") } }
+            stage("one") { from(a); to(b); Stage { error("started") } }
+            stage("two") { from(b); to(a); Stage { error("started") } }
         }
         assertFailsWith<IllegalArgumentException> { cycle.start(this) }
         val dangling = dag("dangling") {
             val queue = channel<Int>("queue")
-            stage("read") { Generate(1..10, out(queue)) }
+            stage("read") { Generate(1..10, to(queue)) }
         }
         assertFailsWith<IllegalArgumentException> { dangling.start(this) }
     }

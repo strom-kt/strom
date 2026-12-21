@@ -1,0 +1,126 @@
+package example
+
+import kotlinx.coroutines.coroutineScope
+import strom.Batch
+import strom.DagExecution
+import strom.Input
+import strom.Output
+import strom.Stage
+import strom.dag
+import java.nio.file.Path
+import kotlin.io.path.*
+
+data class Line(val source: String, val text: String)
+data class Request(val source: String, val id: Int)
+data class Product(val id: Int, val name: String)
+
+class Export(
+    private val inputs: List<Path>,
+    private val cache: Map<Int, String>,
+    private val fetch: suspend (List<Int>) -> Map<Int, String>,
+    private val upload: suspend (Path) -> Unit,
+    private val fetchWorkers: Int = 2,
+    private val uploadWorkers: Int = 2,
+) {
+    suspend fun run(directory: Path, onStart: (DagExecution) -> Unit = {}) {
+        val workspace = createTempDirectory(directory, "staging-")
+        try {
+            coroutineScope {
+                val execution = pipeline(workspace).start(this)
+                onStart(execution)
+                execution.await()
+            }
+        } finally {
+            workspace.toFile().deleteRecursively()
+        }
+    }
+
+    private fun pipeline(workspace: Path) = dag("catalog") {
+        val lines = channel<Line>("lines", 8)
+        val requests = channel<Request>("requests", 8)
+        val products = channel<Product>("products", 8)
+        val errors = channel<String>("errors", 8)
+        val files = channel<Path>("files", 2)
+
+        stage("read") { readFiles(to(lines)) }
+        stage("parse") { parse(from(lines), to(requests), to(errors)) }
+        dag("resolve") {
+            val misses = channel<Request>("misses", 4)
+            val batches = channel<List<Request>>("batches", 2)
+            stage("lookup") { lookup(from(requests), to(products), to(misses)) }
+            stage("batch") { Batch(from(misses), to(batches), size = 4) }
+            stage("fetch", workers = fetchWorkers) { resolve(from(batches), to(products), to(errors)) }
+        }
+        stage("partition") { partition(from(products), workspace, to(files)) }
+        stage("report") { report(from(errors), workspace, to(files)) }
+        stage("upload", workers = uploadWorkers) {
+            val ready = from(files)
+            Stage {
+                for (file in ready) {
+                    upload(file)
+                    file.deleteExisting()
+                }
+            }
+        }
+    }
+
+    private fun readFiles(output: Output<Line>) = Stage {
+        for (file in inputs) file.bufferedReader().use { reader ->
+            var number = 0
+            while (true) {
+                val text = reader.readLine() ?: break
+                output.send(Line("${file.name}:${++number}", text))
+            }
+        }
+    }
+
+    private fun parse(lines: Input<Line>, requests: Output<Request>, errors: Output<String>) = Stage {
+        for (line in lines) {
+            val id = line.text.toIntOrNull()
+            if (id == null || id <= 0) errors.send("${line.source} parse: invalid ID ${line.text}")
+            else requests.send(Request(line.source, id))
+        }
+    }
+
+    private fun lookup(input: Input<Request>, hits: Output<Product>, misses: Output<Request>) = Stage {
+        for (request in input) {
+            val name = cache[request.id]
+            if (name == null) misses.send(request) else hits.send(Product(request.id, name))
+        }
+    }
+
+    private fun resolve(batches: Input<List<Request>>, products: Output<Product>, errors: Output<String>) = Stage {
+        for (batch in batches) {
+            val names = fetch(batch.map { it.id })
+            for (request in batch) {
+                val name = names[request.id]
+                if (name == null) errors.send("${request.source} fetch: unknown ID ${request.id}")
+                else products.send(Product(request.id, name))
+            }
+        }
+    }
+
+    private fun partition(products: Input<Product>, workspace: Path, files: Output<Path>) = Stage {
+        val rows = mutableListOf<String>()
+        var part = 0
+        suspend fun flush() {
+            val file = workspace.resolve("part-${++part}.tsv")
+            file.writeLines(rows)
+            rows.clear()
+            files.send(file)
+        }
+        for (product in products) {
+            rows.add("${product.id}\t${product.name}")
+            if (rows.size == 5) flush()
+        }
+        if (rows.isNotEmpty()) flush()
+    }
+
+    private fun report(errors: Input<String>, workspace: Path, files: Output<Path>) = Stage {
+        val file = workspace.resolve("errors.log")
+        file.bufferedWriter().use { writer ->
+            for (error in errors) writer.appendLine(error)
+        }
+        files.send(file)
+    }
+}

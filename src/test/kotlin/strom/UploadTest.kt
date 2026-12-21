@@ -23,7 +23,7 @@ class UploadTest {
         val pipeline = dag("export") {
             val files = channel<Path>("files", 1)
             stage("results") {
-                val ready = out(files)
+                val ready = to(files)
                 Stage {
                     for (id in 1..3) {
                         val path = dir.resolve("part-$id")
@@ -33,7 +33,7 @@ class UploadTest {
                 }
             }
             stage("errors") {
-                val ready = out(files)
+                val ready = to(files)
                 Stage {
                     releaseWriter.await()
                     val path = dir.resolve("errors")
@@ -67,7 +67,7 @@ class UploadTest {
         file.writeText("finished")
         val pipeline = dag("export") {
             val files = channel<Path>("files")
-            stage("writer") { Generate(listOf(file), out(files)) }
+            stage("writer") { Generate(listOf(file), to(files)) }
             stage("upload") { Upload(from(files)) { error("upload failed") } }
         }
         assertEquals("upload failed", assertFailsWith<IllegalStateException> { pipeline.run() }.message)

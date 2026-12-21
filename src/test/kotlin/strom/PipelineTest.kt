@@ -16,10 +16,10 @@ class PipelineTest {
         val pipeline = dag("squares") {
             val numbers = channel<Int>("numbers", 1)
             val results = channel<Int>("results", 1)
-            stage("generate") { Generate(1..100, out(numbers)) }
+            stage("generate") { Generate(1..100, to(numbers)) }
             stage("square", workers = 4) {
                 val input = from(numbers)
-                val output = out(results)
+                val output = to(results)
                 Stage {
                     for (n in input) {
                         if (++started == 4) allBusy.complete(Unit)
@@ -36,6 +36,37 @@ class PipelineTest {
     }
 
     @Test
+    fun `CPU and GPU stages share requests without duplicating work`() = runTest {
+        val cpu = mutableListOf<Int>()
+        val gpu = mutableListOf<Int>()
+        val gpuBusy = CompletableDeferred<Unit>()
+        dag("inference") {
+            val requests = channel<Int>("requests", 1)
+            stage("generate") { Generate(1..100, to(requests)) }
+            stage("gpu") {
+                val input = from(requests)
+                Stage {
+                    for (id in input) {
+                        gpu.add(id)
+                        gpuBusy.complete(Unit)
+                        break // The GPU is available for only one request.
+                    }
+                }
+            }
+            stage("cpu") {
+                val input = from(requests)
+                Stage {
+                    gpuBusy.await()
+                    for (id in input) cpu.add(id)
+                }
+            }
+        }.run()
+
+        assertEquals(1, gpu.size)
+        assertEquals((1..100).toList(), (cpu + gpu).sorted())
+    }
+
+    @Test
     fun `cache hits bypass batching and the last partial batch keeps the shared output open`() = runTest {
         val jobs = mutableListOf<String>()
         val batches = mutableListOf<List<Int>>()
@@ -44,15 +75,15 @@ class PipelineTest {
         val pipeline = dag("export") {
             val ids = channel<Int>("ids")
             val resolved = channel<String>("resolved", 1)
-            stage("extract") { Generate(1..7, out(ids)) }
-            subgraph("resolve") {
+            stage("extract") { Generate(1..7, to(ids)) }
+            dag("resolve") {
                 val misses = channel<Int>("misses", 1)
                 val requests = channel<List<Int>>("requests", 1)
-                stage("lookup") { Lookup(from(ids), out(resolved), out(misses)) }
-                stage("batch") { Batch(from(misses), out(requests), size = 3) }
+                stage("lookup") { Lookup(from(ids), to(resolved), to(misses)) }
+                stage("batch") { Batch(from(misses), to(requests), size = 3) }
                 stage("fetch") {
                     val input = from(requests)
-                    val output = out(resolved)
+                    val output = to(resolved)
                     Stage {
                         for (batch in input) {
                             batches.add(batch)
@@ -94,8 +125,8 @@ class PipelineTest {
             val ids = channel<Int>("ids", 1)
             val errors = channel<Failure>("errors", 1)
             stage("read") {
-                val output = out(ids)
-                val error = out(errors)
+                val output = to(ids)
+                val error = to(errors)
                 Stage {
                     for (id in 1..6) {
                         if (id == 2) error.send(Failure("read", id)) else output.send(id)
@@ -104,7 +135,7 @@ class PipelineTest {
             }
             stage("check", workers = 2) {
                 val input = from(ids)
-                val error = out(errors)
+                val error = to(errors)
                 Stage {
                     for (id in input) {
                         if (id % 3 == 0) error.send(Failure("check", id)) else accepted.add(id)
