@@ -25,13 +25,15 @@ public class StromMetrics(
     private val subscription = registry.subscribe("strom-micrometer", capacity)
     private val previous = mutableMapOf<UUID, MutableMap<Pair<String, Tags>, Long>>()
     private val gauges = LiveGauges(meterRegistry)
-    private var overflow: SubscriptionOverflowException? = null
+    private var readerFailure: Throwable? = null
     private var stopped = false
     private val reader = scope.async(start = CoroutineStart.UNDISPATCHED) {
         try {
             for (snapshot in subscription) finish(snapshot)
-        } catch (failure: SubscriptionOverflowException) {
-            synchronized(this@StromMetrics) { overflow = failure }
+        } catch (failure: Throwable) {
+            synchronized(this@StromMetrics) { readerFailure = failure }
+            // Overflow belongs to this subscription. Other failures retain normal scope propagation.
+            if (failure !is SubscriptionOverflowException) throw failure
         } finally {
             subscription.close()
             synchronized(this@StromMetrics) {
@@ -44,7 +46,7 @@ public class StromMetrics(
 
     /** Sample live executions. Final counters and timers arrive independently via the subscription. */
     @Synchronized public fun collect() {
-        overflow?.let { throw it }
+        readerFailure?.let { throw it }
         if (stopped) return
         // Take the snapshots under the same lock as finish: an old sample must never
         // recreate a baseline after the final delta for that execution was recorded.
@@ -56,12 +58,16 @@ public class StromMetrics(
     /** Sample immediately and then at the given interval until closed or cancelled. */
     public suspend fun collectEvery(interval: Duration) {
         require(interval.isPositive() && interval.isFinite()) { "Collection interval must be positive and finite" }
-        while (reader.isActive) {
-            collect()
-            withTimeoutOrNull(interval) { reader.join() }
+        try {
+            while (reader.isActive) {
+                collect()
+                withTimeoutOrNull(interval) { reader.join() }
+            }
+            reader.await()
+            readerFailure?.let { throw it }
+        } finally {
+            synchronized(this) { gauges.clear() }
         }
-        reader.await()
-        overflow?.let { throw it }
     }
 
     /** Stop accepting new completions. Use shutdown to wait for the queued events. */
@@ -70,7 +76,7 @@ public class StromMetrics(
     public suspend fun shutdown(timeout: Duration = 1.seconds) {
         subscription.shutdown(reader, timeout)
         reader.await()
-        overflow?.let { throw it }
+        readerFailure?.let { throw it }
     }
 
     @Synchronized private fun finish(snapshot: ExecutionSnapshot) {

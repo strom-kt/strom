@@ -31,7 +31,10 @@ sampler.join()
 
 Alternatively call `metrics.collect()` from your scheduler. `collectEvery` samples
 immediately, then waits the specified interval between samples. Cancelling the
-sampler stops only live sampling. A separate coroutine in `applicationScope`
+sampler removes live gauges without resetting counters or stopping the completion
+reader. After `sampler.cancelAndJoin()`, a manual `collect()` or a new sampler
+registers gauges again for live runs. If you use an external scheduler, Strom
+cannot detect when it stops. A separate coroutine in `applicationScope`
 consumes final snapshots, including runs that finish between samples. It never
 replays retained history. `await()` on a DAG guarantees enqueueing to a healthy
 subscription, not that Micrometer has processed the event yet.
@@ -39,6 +42,8 @@ subscription, not that Micrometer has processed the event yet.
 Use one collector per meter namespace. `close()` stops accepting events without
 waiting. `shutdown(timeout = 1.seconds)` also waits for the reader to drain.
 Stopping removes live gauges and leaves counters and timers in the registry.
+If the completion reader fails, subsequent `collect()` calls rethrow the cause
+so an external scheduler can report the failure.
 If the completion queue fills (`capacity = 1000` by default), accepted events
 drain and collection stops. `collect`, `collectEvery` and `shutdown` surface
 `SubscriptionOverflowException`. Treat the resulting gap as lost metrics.

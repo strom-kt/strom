@@ -6,7 +6,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.runTest
@@ -175,6 +177,49 @@ class StromMetricsTest {
         assertEquals(1L, outcomes("cancelled"))
         metrics.shutdown()
         poll.join()
+    }
+
+    @Test
+    fun `manual collection reports a failed completion reader instead of silently stopping`() = runTest {
+        supervisorScope {
+            meters.counter("strom.execution.duration", "dag", "export", "outcome", "completed")
+            val metrics = StromMetrics(registry, meters, this)
+            dag("export") {}.run(registry)
+            testScheduler.runCurrent()
+            val failure = assertFailsWith<IllegalArgumentException> { metrics.collect() }
+            assertTrue(failure.message.orEmpty().contains("strom.execution.duration"))
+            assertFailsWith<IllegalArgumentException> { metrics.collectEvery(1.seconds) }
+            assertFailsWith<IllegalArgumentException> { metrics.shutdown() }
+        }
+    }
+
+    @Test
+    fun `stopping periodic sampling removes gauges but preserves completion tracking and manual sampling`() = runTest {
+        val metrics = StromMetrics(registry, meters, backgroundScope)
+        val gate = CompletableDeferred<Unit>()
+        val run = pipeline(gate, 3).start(this, registry)
+        testScheduler.runCurrent()
+        val poll = launch { metrics.collectEvery(5.seconds) }
+        testScheduler.runCurrent()
+        assertEquals(1.0, gauge("execution.running"))
+        assertEquals(1.0, counter("channel.sent"))
+        poll.cancelAndJoin()
+        assertNull(meters.find("strom.execution.running").gauge())
+        assertNull(meters.find("strom.stage.workers.active").gauge())
+        assertNull(meters.find("strom.channel.full").gauge())
+        gate.complete(Unit)
+        run.await()
+        testScheduler.runCurrent()
+        assertEquals(1L, outcomes("completed"))
+        assertEquals(3.0, counter("channel.sent"))
+        val next = pipeline(CompletableDeferred(), 2).start(this, registry)
+        testScheduler.runCurrent()
+        metrics.collect()
+        assertEquals(1.0, gauge("execution.running"))
+        assertEquals(1.0, gauge("channel.full"))
+        next.cancel()
+        assertFailsWith<CancellationException> { next.await() }
+        metrics.shutdown()
     }
 
     @Test
