@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -33,7 +34,7 @@ class ExecutionTest {
             val ready = CompletableDeferred<Unit>()
             dag("resolve") {
                 stage("fetch", workers = 2) {
-                    run {
+                    work {
                         val name = currentCoroutineContext()[CoroutineName]!!.name
                         names.add(name)
                         if (name.endsWith("/worker-2")) {
@@ -54,13 +55,17 @@ class ExecutionTest {
         supervisorScope {
             val runs = List(2) { pipeline.start(this) }
             for (run in runs) {
-                val thrown = assertFailsWith<IllegalStateException> { run.await() }
-                assertEquals("fetch failed", thrown.message)
-                val failure = assertNotNull(run.snapshot().firstFailure)
+                val thrown = assertFailsWith<DagExecutionException> { run.await() }
+                assertEquals("fetch failed", assertIs<IllegalStateException>(thrown.cause).message)
+                val snapshot = thrown.snapshot
+                assertEquals(run.id, snapshot.id)
+                assertEquals(snapshot.format(), thrown.message)
+                val failure = assertNotNull(snapshot.firstFailure)
                 assertEquals("export/resolve/fetch/worker-2", failure.path)
                 assertEquals(2, failure.worker)
                 assertEquals("fetch failed", failure.message)
                 assertEquals(IllegalStateException::class.java.name, failure.exceptionType)
+                assertTrue("${failure.path}  java.lang.IllegalStateException: fetch failed" in snapshot.format())
                 assertTrue("${run.id}/${failure.path}" in names)
                 assertTrue("${run.id}/export/resolve/fetch/worker-1" in cleanupAttempts)
             }
@@ -77,7 +82,8 @@ class ExecutionTest {
         }
         supervisorScope {
             val execution = pipeline.start(this)
-            val failure = assertFailsWith<StageExecutionException> { execution.await() }
+            val thrown = assertFailsWith<DagExecutionException> { execution.await() }
+            val failure = assertIs<StageExecutionException>(thrown.cause)
             assertTrue(failure.cause is TimeoutCancellationException)
             assertEquals("export/resolve/fetch", failure.stagePath)
             assertEquals(TimeoutCancellationException::class.java.name, execution.snapshot().firstFailure?.exceptionType)
@@ -103,7 +109,8 @@ class ExecutionTest {
                 }
             }
         }
-        val failure = assertFailsWith<StageExecutionException> { pipeline.run() }
+        val thrown = assertFailsWith<DagExecutionException> { pipeline.run() }
+        val failure = assertIs<StageExecutionException>(thrown.cause)
         assertEquals("export/fetch", failure.stagePath)
         assertTrue(failure.cause is TimeoutCancellationException)
     }
@@ -132,7 +139,8 @@ class ExecutionTest {
         }
         supervisorScope {
             val execution = pipeline.start(this)
-            val failure = assertFailsWith<AbandonedQueueException> { withTimeout(1000) { execution.await() } }
+            val thrown = assertFailsWith<DagExecutionException> { withTimeout(1000) { execution.await() } }
+            val failure = assertIs<AbandonedQueueException>(thrown.cause)
             assertEquals("export/items", failure.queuePath)
             if (capacity == 10) {
                 val origin = assertNotNull(execution.snapshot().firstFailure)
@@ -162,7 +170,8 @@ class ExecutionTest {
         pipeline(false).run()
         supervisorScope {
             val execution = pipeline(true).start(this)
-            val failure = assertFailsWith<AbandonedQueueException> { execution.await() }
+            val thrown = assertFailsWith<DagExecutionException> { execution.await() }
+            val failure = assertIs<AbandonedQueueException>(thrown.cause)
             assertEquals("export/items", failure.queuePath)
             assertEquals(0L, execution.snapshot().channel("items").outstanding)
         }
@@ -229,7 +238,7 @@ class ExecutionTest {
         supervisorScope {
             val sibling = good.start(this)
             val failed = bad.start(this)
-            assertEquals("bad 1", assertFailsWith<IllegalStateException> { failed.await() }.message)
+            assertEquals("bad 1", assertFailsWith<DagExecutionException> { failed.await() }.cause?.message)
             val snapshot = failed.snapshot()
             assertEquals(Status.FAILED, snapshot.root.status)
             assertEquals(Status.FAILED, snapshot.root.child("process").child("fail").status)
@@ -317,9 +326,9 @@ class ExecutionTest {
         val outer = dag("outer") {
             stage("process") {
                 val inner = strom.dag("inner") {
-                    stage("save") { run { values.add(42) } }
+                    stage("save") { work { values.add(42) } }
                 }
-                run { inner.run() }
+                work { inner.run() }
             }
         }.start(this)
         outer.await()
@@ -330,6 +339,34 @@ class ExecutionTest {
         assertTrue("outer/inner" in child.message.orEmpty())
         val channel = assertFailsWith<NoSuchElementException> { snapshot.channel("missing") }
         assertTrue("outer/missing" in channel.message.orEmpty())
+    }
+
+    @Test
+    fun `Kotlin run executes immediately in the factory and each worker`() = runTest {
+        val events = mutableListOf<String>()
+        dag("export") {
+            stage("save", workers = 2) {
+                run { events.add("wire") }
+                work { run { events.add("save") } }
+            }
+        }.run()
+        assertEquals(listOf("wire", "save", "save"), events)
+    }
+
+    @Test
+    fun `separate DAG failures keep both snapshots without embedding the inner report`() = runTest {
+        val inner = dag("inner") { stage("save") { work { error("disk full\r\nretry later") } } }
+        val outer = dag("outer") { stage("process") { work { inner.run() } } }
+        val thrown = assertFailsWith<DagExecutionException> { outer.run() }
+        val nested = assertIs<DagExecutionException>(thrown.cause)
+        assertEquals("inner/save/worker-1", nested.snapshot.firstFailure?.path)
+        val cause = assertIs<IllegalStateException>(nested.cause)
+        val failure = assertNotNull(thrown.snapshot.firstFailure)
+        assertEquals("outer/process/worker-1", failure.path)
+        assertEquals(cause.javaClass.name, failure.exceptionType)
+        assertEquals(cause.message, failure.message)
+        assertEquals("  outer/process/worker-1  java.lang.IllegalStateException: disk full\n    retry later",
+            thrown.message?.substringAfter("First failure\n"))
     }
 
     @Test

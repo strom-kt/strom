@@ -69,7 +69,8 @@ class UploadTest {
             stage("writer") { Generate(listOf(file), to(files)) }
             stage("upload") { Upload(from(files)) { error("upload failed") } }
         }
-        assertEquals("upload failed", assertFailsWith<IllegalStateException> { pipeline.run() }.message)
+        val failure = assertFailsWith<DagExecutionException> { pipeline.run() }
+        assertEquals("upload failed", failure.cause?.message)
         assertTrue(dir.listDirectoryEntries().isEmpty())
     }
 

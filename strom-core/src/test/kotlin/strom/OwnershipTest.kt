@@ -73,6 +73,9 @@ class OwnershipTest {
         assertEquals("fatal 1", failure.message)
         assertEquals(failure.message, fatal.message)
         assertTrue(fatal.occurredAt <= snapshot.capturedAt)
+        val summary = snapshot.format()
+        assertTrue("export/items  java.io.IOException: ordinary" in summary)
+        assertTrue("export/items  java.lang.InternalError: fatal 1" in summary)
     }
 
     @Test
@@ -197,7 +200,8 @@ class OwnershipTest {
                 }
             }
         }
-        assertFailsWith<AbandonedQueueException> { pipeline.run() }
+        val failure = assertFailsWith<DagExecutionException> { pipeline.run() }
+        assertTrue(failure.cause is AbandonedQueueException)
         assertEquals(listOf(1, 2, 3), released.sorted())
     }
 
@@ -223,8 +227,9 @@ class OwnershipTest {
         }
         supervisorScope {
             val execution = pipeline.start(this)
-            assertFailsWith<AbandonedQueueException> { execution.await() }
-            val snapshot = execution.snapshot()
+            val failure = assertFailsWith<DagExecutionException> { execution.await() }
+            assertTrue(failure.cause is AbandonedQueueException)
+            val snapshot = failure.snapshot
             assertEquals(AbandonedQueueException::class.java.name, snapshot.firstFailure?.exceptionType)
             assertEquals(1L, snapshot.cleanupFailures.count)
             assertEquals("release failed", snapshot.cleanupFailures.first?.message)

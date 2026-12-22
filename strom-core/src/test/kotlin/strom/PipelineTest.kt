@@ -19,7 +19,7 @@ class PipelineTest {
             stage("square", workers = 4) {
                 val input = from(numbers)
                 val output = to(results)
-                run {
+                work {
                     for (n in input) {
                         if (++started == 4) allBusy.complete(Unit)
                         allBusy.await()

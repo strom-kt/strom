@@ -25,6 +25,19 @@ import kotlin.time.TestTimeSource
 
 class ExecutionRegistryTest {
     @Test
+    fun `run and await return the snapshots delivered to the registry`() = runTest {
+        val registry = ExecutionRegistry()
+        val pipeline = dag("export") { stage("fetch") { work {} } }
+        val first = pipeline.run(registry)
+        val handle = pipeline.start(this, registry)
+        val second = handle.await()
+        assertEquals(Status.COMPLETED, first.root.status)
+        assertSame(first, registry.snapshot(first.id))
+        assertSame(second, registry.snapshot(handle.id))
+        assertSame(second, handle.await())
+    }
+
+    @Test
     fun `parallel executions are visible independently with retention disabled`() = runTest {
         val registry = ExecutionRegistry(retention = Duration.ZERO)
         val pipeline = dag("export") { stage("fetch") { Stage { awaitCancellation() } } }
@@ -59,9 +72,10 @@ class ExecutionRegistryTest {
         val alerts = registry.subscribe("alerts")
         val pipeline = dag("export") { stage("fetch") { Stage { error("fetch failed") } } }
         withContext(Dispatchers.Default) {
-            assertFailsWith<IllegalStateException> { pipeline.run(registry) }
+            val failure = assertFailsWith<DagExecutionException> { pipeline.run(registry) }
             alerts.close()
-            assertEquals(Status.FAILED, alerts.drain().single().root.status)
+            assertSame(failure.snapshot, alerts.drain().single())
+            assertEquals(Status.FAILED, failure.snapshot.root.status)
         }
     }
 
@@ -215,7 +229,10 @@ class ExecutionRegistryTest {
                 }
                 stage("sink") { from(q); Stage { awaitCancellation() } }
             }.start(this, registry)
-            assertFailsWith<IllegalStateException> { run.await() }
+            val failure = assertFailsWith<DagExecutionException> { run.await() }
+            assertSame(failure.snapshot, registry.snapshot(run.id))
+            assertEquals("failed", failure.cause?.message)
+            assertTrue("Cleanup failures: 1" in failure.message.orEmpty())
         }
         assertTrue(registry.runningSnapshots().isEmpty())
         snapshots.close()

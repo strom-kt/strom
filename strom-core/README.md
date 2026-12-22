@@ -19,28 +19,28 @@ val squares = dag("squares") {
     val results = channel<Int>("results", capacity = 8)
     stage("generate") {
         val sequence = to(numbers)
-        run { for (n in 1..100) sequence.send(n) }
+        work { for (n in 1..100) sequence.send(n) }
     }
     stage("square", workers = 4) { Square(numbers = from(numbers), squares = to(results)) }
     stage("print") {
         val values = from(results)
-        run { for (result in values) println(result) }
+        work { for (result in values) println(result) }
     }
 }
 ```
 
 `stage` registers a named step and returns `Unit`. Each start calls its block
 once to wire ports with `from` and `to`. The block returns a `Stage`, either
-through inline `run { … }` or a class like `Square`. After graph validation,
+through inline `work { … }` or a class like `Square`. After graph validation,
 each worker calls `run()` on that same instance. Keep worker-local state inside
 the worker body and synchronize access to shared mutable state. Output order can change.
 
-Inside `stage`, unqualified `run { … }` builds a stage, even inside the worker
-block. Use `kotlin.run { … }` if you want Kotlin's immediate scope function.
+If you're upgrading from an earlier snapshot, rename inline stage bodies from
+`run { … }` to `work { … }`. Kotlin's `run { … }` now executes immediately.
 
-Call `squares.run()` to wait for completion, or `val run = squares.start(scope)` to
-inspect `run.snapshot()`, request cancellation with `run.cancel()` and wait with
-`run.await()`.
+Call `squares.run()` to get the final `ExecutionSnapshot`. To inspect or cancel
+the execution while it runs, use `val run = squares.start(scope)`, then call
+`run.snapshot()` or `run.cancel()`. `run.await()` returns the final snapshot.
 
 ## Reuse a component across executions
 
@@ -98,8 +98,8 @@ execution with its own queues and snapshot:
 
 ```kotlin
 stage("process") {
-    val inner = strom.dag("inner") { stage("save") { run { save() } } }
-    run { inner.run() }
+    val inner = strom.dag("inner") { stage("save") { work { save() } } }
+    work { inner.run() }
 }
 ```
 
@@ -118,9 +118,9 @@ archiver need every file, send each file to two separate queues instead.
 `from` and `to` register edges during construction. Strom closes each queue
 when every worker of every producer has returned successfully. A consumer can
 flush a partial batch after its loop. If the last consumer returns with buffered
-items or blocked sends, Strom throws `AbandonedQueueException` with the queue's
-`queuePath`. Producers can still finish cleanup after the last item is consumed,
-but further sends fail.
+items or blocked sends, the execution fails with `AbandonedQueueException` as
+the cause. Its `queuePath` identifies the queue. Producers can still finish
+cleanup after the last item is consumed, but further sends fail.
 Drain independent inputs concurrently when sequential reads could block a common producer.
 
 A worker failure stops the execution, including nested DAGs. If a worker's
@@ -157,8 +157,8 @@ queues. Inspect
 `run.snapshot().cleanupFailures.count` and `.first` for the total and the first
 error's channel path, exception type, message and time. Strom does not retry
 releases or change the execution outcome. A handled send timeout can therefore
-leave cleanup errors even on a successful run. Use `start()` and retain the
-handle if you need these diagnostics.
+leave cleanup errors even on a successful run. The snapshot returned by `run()`
+or `await()` includes these diagnostics.
 
 `cleanupFailures.fatal` describes the first JVM `Error` from an undelivered-item
 callback. It includes the channel path, type, message and time without changing
@@ -172,8 +172,20 @@ block around the run and an appropriate dispatcher instead.
 
 ## Which worker failed?
 
+When an execution fails, `run()` and `await()` throw `DagExecutionException`.
+Its `snapshot` captures the graph after cleanup, its message is `snapshot.format()`,
+and its `cause` preserves the original exception. A timeout in an active worker
+has a `StageExecutionException` as the cause, with the timeout underneath it.
+Graph construction and validation errors, ordinary cancellation and JVM `Error`s
+propagate without this wrapper.
+
+If you previously caught a specific execution failure such as `AbandonedQueueException`,
+catch `DagExecutionException` instead and check its `cause`. When a worker runs
+a separate DAG, the outer snapshot shows the outer worker and the underlying
+error. The inner `DagExecutionException` retains its own snapshot in the cause chain.
+
 Kotlin propagates failures and cancels sibling coroutines. Strom records the
-first failure it observes in `run.snapshot().firstFailure`. This can be an
+first failure it observes in `snapshot.firstFailure`. This can be an
 exception that escapes your `Stage.run()` or a graph violation that Strom detects.
 Exceptions your stage handles internally never reach Strom.
 

@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
 import strom.DagExecution
+import strom.DagExecutionException
 import strom.Status
 import java.net.URI
 import java.nio.file.Path
@@ -88,9 +89,10 @@ class ExportTest {
             upload = { delay(10); error("storage unavailable") },
             uploadWorkers = 1,
         )
-        val failure = assertFailsWith<IllegalStateException> { export.run(dir) { execution = it } }
-        assertEquals("storage unavailable", failure.message)
-        val snapshot = execution.snapshot()
+        val failure = assertFailsWith<DagExecutionException> { export.run(dir) { execution = it } }
+        assertEquals("storage unavailable", failure.cause?.message)
+        val snapshot = failure.snapshot
+        assertEquals(execution.id, snapshot.id)
         assertEquals("catalog/upload/worker-1", snapshot.firstFailure?.path)
         assertEquals(Status.CANCELLED, snapshot.root.child("partition").status)
         assertEquals(listOf(input), dir.listDirectoryEntries())

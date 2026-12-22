@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import strom.DagExecutionException
 import strom.ExecutionRegistry
 import strom.ExecutionSnapshot
 import strom.NodeSnapshot
@@ -142,7 +143,9 @@ class StromMetricsTest {
             }
             stage("sink") { from(q); Stage { awaitCancellation() } }
         }
-        assertFailsWith<IllegalStateException> { failing.run(registry) }
+        val failure = assertFailsWith<DagExecutionException> { failing.run(registry) }
+        assertEquals("request failed", failure.cause?.message)
+        assertTrue(failure.cause?.suppressed?.single() is InternalError)
         metrics.shutdown()
         assertEquals(1L, outcomes("failed"))
         assertEquals(1.0, counter("execution.cleanup.failures"))

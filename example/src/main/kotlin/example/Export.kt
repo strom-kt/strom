@@ -64,7 +64,7 @@ class Export(
         stage("report") { report(errors = from(errors), workspace = workspace, files = to(files)) }
         stage("upload", workers = uploadWorkers) {
             val ready = from(files)
-            run {
+            work {
                 for (file in ready) {
                     upload(file)
                     file.deleteExisting()

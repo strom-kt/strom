@@ -14,14 +14,17 @@ import java.util.concurrent.atomic.AtomicReference
 public class DagExecution internal constructor(
     private val root: Node,
     private val channels: List<Connection<*>>,
-    private val job: Deferred<Unit>,
+    private val job: Deferred<ExecutionSnapshot>,
     private val report: ExecutionReport,
     private val notified: Deferred<Unit>?,
 ) {
     public val id: UUID = report.id
-    public suspend fun await() {
+    internal val finalSnapshot: ExecutionSnapshot by lazy { snapshot() }
+
+    /** Returns the final snapshot or throws [DagExecutionException] for a failed run. */
+    public suspend fun await(): ExecutionSnapshot {
         notified?.await()
-        job.await()
+        return job.await()
     }
     public fun cancel(): Unit = job.cancel()
     public fun snapshot(): ExecutionSnapshot = ExecutionSnapshot(
@@ -33,6 +36,12 @@ public class DagExecution internal constructor(
         capturedAt = Instant.now(),
     )
 }
+
+/** An execution failure with the original cause and the snapshot taken after cleanup. */
+public class DagExecutionException internal constructor(
+    public val snapshot: ExecutionSnapshot,
+    cause: Throwable,
+) : RuntimeException(snapshot.format(), cause)
 
 public data class ExecutionSnapshot(
     val id: UUID,
@@ -87,7 +96,9 @@ internal class ExecutionReport {
     }
 
     fun record(path: String, worker: Int?, cause: Throwable) {
-        firstFailure.compareAndSet(null, Failure(path, worker, cause.javaClass.name, cause.message, Instant.now()))
+        var failure = cause
+        while (failure is DagExecutionException) failure = failure.cause ?: break
+        firstFailure.compareAndSet(null, Failure(path, worker, failure.javaClass.name, failure.message, Instant.now()))
     }
 }
 

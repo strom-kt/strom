@@ -56,12 +56,11 @@ public class ExecutionRegistry internal constructor(
         running[execution.id] = execution
     }
 
-    internal fun complete(execution: DagExecution) {
-        val snapshot = execution.snapshot()
+    internal fun complete(snapshot: ExecutionSnapshot) {
         val subscribers = synchronized(this) {
-            running.remove(execution.id)
+            running.remove(snapshot.id)
             if (retention > Duration.ZERO) {
-                finished[execution.id] = Entry(snapshot, clock.markNow())
+                finished[snapshot.id] = Entry(snapshot, clock.markNow())
                 evict()
             }
             subscriptions.toList()

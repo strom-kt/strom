@@ -21,11 +21,11 @@ over maximum per-item throughput.
 
 ## 1. Run two stages and log the final snapshot
 
-`read` sends three IDs to `print`. Use `from` and `to` to wire the channel and
-`run` to define what each worker does.
+`read` sends three product IDs to `save`, which simulates a database write
+for each ID. Use `from` and `to` to wire the channel and `work` to define what each worker does.
 
 ```kotlin
-import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.delay
 import strom.*
 
 val pipeline = dag("products") {
@@ -33,34 +33,62 @@ val pipeline = dag("products") {
 
     stage("read") {
         val requests = to(ids)
-        run { for (id in 1..3) requests.send(id) }
+        work { for (id in 1..3) requests.send(id) }
     }
-    stage("print") {
+    stage("save") {
         val requests = from(ids)
-        run {
+        work {
             for (id in requests) {
                 // if (id == 2) error("Unknown product $id")
-                println(id)
+                delay(10) // Simulate a database write.
             }
         }
     }
 }
 
-suspend fun main() = supervisorScope {
-    val execution = pipeline.start(this)
-    try {
-        execution.await()
-    } finally {
-        val snapshot = execution.snapshot()
-        println(snapshot)
-        snapshot.firstFailure?.let { println("${it.path}: ${it.message}") }
-    }
+suspend fun main() {
+    println(pipeline.run().format())
 }
 ```
 
-Uncomment the `error` line to see `products/print/worker-1: Unknown product 2`.
-The `finally` block logs the snapshot before the failure propagates. If you
-don't need an execution handle, call `pipeline.run()` instead.
+**Successful run.** All three IDs reach `save` and the channel closes normally.
+
+```text
+products  COMPLETED  46ms
+Execution: 648205b5-359b-4ff6-bf15-2629d563fd61
+
+Stages
+  read  COMPLETED  workers=1  received=0  emitted=3
+  save  COMPLETED  workers=1  received=3  emitted=0
+
+Channels
+  ids  CLOSED  capacity=2  sent=3  received=3
+```
+
+**Failed run.** Uncomment the `error` line. `save` receives ID 2 but fails
+before writing it. `run()` throws `DagExecutionException`. Its message includes
+the final snapshot, so logging the exception shows where the run failed.
+
+```text
+Exception in thread "main" strom.DagExecutionException: products  FAILED  27ms
+Execution: eef5309f-bae0-4754-bba5-015b60ed3cae
+
+Stages
+  read  COMPLETED  workers=1  received=0  emitted=3
+  save  FAILED  workers=1  received=2  emitted=0
+
+Channels
+  ids  CANCELLED  capacity=2  sent=3  received=2
+
+First failure
+  products/save/worker-1  java.lang.IllegalStateException: Unknown product 2
+    ...
+Caused by: java.lang.IllegalStateException: Unknown product 2
+    ...
+```
+
+Use `pipeline.start(scope)` if you need to inspect or cancel a running pipeline.
+The handle's `await()` returns the same kind of snapshot or throws the same exception.
 
 ## 2. Batch cache misses separately from processing
 
@@ -89,7 +117,7 @@ fun catalog(
     stage("lookup") {
         val hits = to(products)
         val missing = to(misses)
-        run {
+        work {
             for (id in 1..7) {
                 val name = cache[id]
                 if (name == null) missing.send(id) else hits.send(name)
@@ -100,12 +128,12 @@ fun catalog(
     stage("fetch", workers = 2) {
         val pending = from(requests)
         val names = to(products)
-        run { for (ids in pending) for (name in fetch(ids)) names.send(name) }
+        work { for (ids in pending) for (name in fetch(ids)) names.send(name) }
     }
     stage("batch-products") { Batch(from(products), to(batches), size = 4) }
     stage("process") {
         val ready = from(batches)
-        run { for (batch in ready) process(batch) }
+        work { for (batch in ready) process(batch) }
     }
 }
 

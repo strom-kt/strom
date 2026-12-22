@@ -39,7 +39,7 @@ public class Dag internal constructor(public val name: String, private val build
         lateinit var execution: DagExecution
         fun publish() {
             try {
-                registry?.complete(execution)
+                registry?.complete(execution.finalSnapshot)
             } finally {
                 notified?.complete(Unit)
             }
@@ -47,23 +47,26 @@ public class Dag internal constructor(public val name: String, private val build
 
         val job = scope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
             started = true
-            var primary: Throwable? = null
-            try {
+            val primary = try {
                 root.execute(report)
+                null
             } catch (failure: Throwable) {
-                primary = failure
                 abort()
-                throw failure
-            } finally {
-                val fatal = report.fatalCleanup.get()
-                if (fatal != null) root.failCleanup()
-                // Failure can cancel the parent waiting for notification. Publish before propagating it.
-                if (primary != null || fatal != null) publish()
-                if (fatal != null) {
-                    if (primary == null || primary is CancellationException) throw fatal
-                    primary.addSuppressed(fatal)
-                }
+                failure
             }
+            val fatal = report.fatalCleanup.get()
+            if (fatal != null) root.failCleanup()
+            // Publish before the failed child cancels its parent, even if nobody awaits it.
+            if (primary != null || fatal != null) publish()
+            if (fatal != null) {
+                if (primary == null || primary is CancellationException) throw fatal
+                primary.addSuppressed(fatal)
+            }
+            if (primary != null) {
+                if (primary is CancellationException || primary is Error) throw primary
+                throw DagExecutionException(execution.finalSnapshot, primary)
+            }
+            execution.finalSnapshot
         }
         execution = DagExecution(root, channels, job, report, notified)
         registry?.register(execution)
@@ -76,7 +79,9 @@ public class Dag internal constructor(public val name: String, private val build
         return execution
     }
 
-    public suspend fun run(registry: ExecutionRegistry? = null): Unit = coroutineScope { start(this, registry).await() }
+    /** Waits for the final snapshot. Execution failures carry it in [DagExecutionException.snapshot]. */
+    public suspend fun run(registry: ExecutionRegistry? = null): ExecutionSnapshot =
+        coroutineScope { start(this, registry).await() }
 }
 
 @DslMarker
@@ -122,7 +127,7 @@ public class StageBuilder internal constructor(
     private val channels: List<Connection<*>>,
 ) {
     /** Returns a stage whose block runs once per worker after graph validation. */
-    public fun run(block: suspend () -> Unit): Stage = Stage { block() }
+    public fun work(block: suspend () -> Unit): Stage = Stage { block() }
 
     public fun <T> from(channel: Connection<T>): Input<T> {
         checkPort(channel)
