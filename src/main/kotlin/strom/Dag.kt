@@ -1,7 +1,9 @@
 package strom
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -13,7 +15,7 @@ public fun dag(name: String, build: DagBuilder.() -> Unit): Dag = Dag(name, buil
 
 public class Dag internal constructor(public val name: String, private val build: DagBuilder.() -> Unit) {
     /** Each start builds a fresh graph. The caller chooses the supervision boundary. */
-    public fun start(scope: CoroutineScope): DagExecution {
+    public fun start(scope: CoroutineScope, registry: ExecutionRegistry? = null): DagExecution {
         val root = Node(name)
         val channels = mutableListOf<Connection<*>>()
         val report = ExecutionReport()
@@ -35,7 +37,7 @@ public class Dag internal constructor(public val name: String, private val build
         }
 
         var started = false
-        val job = scope.async(CoroutineName("${report.id}/$name")) {
+        val job = scope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
             started = true
             try {
                 root.execute(report)
@@ -45,11 +47,22 @@ public class Dag internal constructor(public val name: String, private val build
                 throw failure
             }
         }
-        job.invokeOnCompletion { if (!started) abort() }
-        return DagExecution(root, channels, job, report)
+        val notified = if (registry != null) CompletableDeferred<Unit>() else null
+        val execution = DagExecution(root, channels, job, report, notified)
+        registry?.register(execution)
+        job.invokeOnCompletion {
+            try {
+                if (!started) abort()
+                registry?.complete(execution)
+            } finally {
+                notified?.complete(Unit)
+            }
+        }
+        job.start()
+        return execution
     }
 
-    public suspend fun run(): Unit = coroutineScope { start(this).await() }
+    public suspend fun run(registry: ExecutionRegistry? = null): Unit = coroutineScope { start(this, registry).await() }
 }
 
 @DslMarker

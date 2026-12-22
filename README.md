@@ -184,6 +184,51 @@ timestamps, worker counts and throughput counters. Calling `dag("resolve")`
 inside `dag("catalog")` groups its stages under `catalog/resolve` in the same
 snapshot tree. The nested DAG runs and fails with its parent.
 
+For a stage with parallel workers, inspect `root.child("square").workerSnapshots`.
+Each entry describes one invocation of `Stage.run()`, including its path, status,
+start and finish times, transfer counters and `lastProgressAt`. A healthy peer
+can keep the stage moving while another worker stalls. Check `pendingOperations`
+for the channel path, direction and start time of each in-flight send or read.
+Structured child coroutines share their worker, so a merge can show two reads
+at once. A read stops waiting when `hasNext()` returns; only `next()` counts as
+progress. An empty list says nothing about HTTP calls or other work outside Strom.
+
+## How do I inspect concurrent runs?
+
+Share one optional registry across the executions you want to observe:
+
+```kotlin
+import kotlin.time.Duration.Companion.minutes
+
+val registry = ExecutionRegistry(retention = 5.minutes, maxRetainedExecutions = 1000)
+val subscription = registry.onCompletion { final ->
+    final.firstFailure?.let { println("${final.id} failed at ${it.path}: ${it.message}") }
+}
+try {
+    val execution = squares.start(scope, registry)
+    println(registry.runningSnapshots())
+    execution.await()
+    println(registry.snapshot(execution.id))
+} finally {
+    subscription.close()
+}
+```
+
+`squares.run(registry)` also registers the execution. A live query samples the
+runs present when the query starts; they can finish while it samples them.
+`ExecutionRegistry()` keeps no history. With retention enabled, `finishedSnapshots()`
+returns final snapshots oldest first, up to the time or count limit. Expiration
+is lazy on completion or history lookup. `snapshot(id)` checks both sets and
+returns null for unknown or expired IDs. Execution handles still work after eviction.
+
+After cleanup, Strom removes the run from the live set and broadcasts the same
+final snapshot to all current subscriptions, even with zero retention. There is
+no replay. Closing a subscription does not interrupt a notification already in
+flight. Listeners run synchronously outside the registry lock, before `await()`
+returns to an active caller. Keep them fast and thread-safe: different runs can
+finish concurrently. Strom logs listener exceptions and continues notifying the
+others without changing the run's outcome. JVM errors are not isolated.
+
 ## Executable examples
 
 - [PipelineTest](src/test/kotlin/strom/PipelineTest.kt): competing workers, cache hits bypassing batched misses, shared outputs and an error writer.

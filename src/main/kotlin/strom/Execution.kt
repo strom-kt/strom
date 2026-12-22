@@ -6,10 +6,8 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.isActive
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -18,9 +16,14 @@ public class DagExecution internal constructor(
     private val channels: List<Connection<*>>,
     private val job: Deferred<Unit>,
     private val report: ExecutionReport,
+    private val notified: Deferred<Unit>?,
 ) {
     public val id: UUID = report.id
-    public suspend fun await(): Unit = job.await()
+    public suspend fun await() {
+        // A completed job can be observed while its completion handler is still running.
+        notified?.await()
+        job.await()
+    }
     public fun cancel(): Unit = job.cancel()
     public fun snapshot(): ExecutionSnapshot = ExecutionSnapshot(
         id = id,
@@ -97,6 +100,7 @@ public data class NodeSnapshot(
     val emitted: Long,
     val children: List<NodeSnapshot>,
     val lastProgressAt: Instant?,
+    val workerSnapshots: List<WorkerSnapshot> = emptyList(),
 ) {
     public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path == "$path/$name" }
         ?: throw NoSuchElementException("No stage or DAG at $path/$name")
@@ -136,7 +140,7 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
     val received = AtomicLong()
     val emitted = AtomicLong()
     val lastProgressAt = AtomicReference<Instant?>()
-    private val active = AtomicInteger()
+    private val invocations = List(workers) { Worker(path, it + 1) }
     @Volatile private var status = Status.PENDING
     @Volatile private var startedAt: Instant? = null
     @Volatile private var finishedAt: Instant? = null
@@ -157,20 +161,9 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
                         async(CoroutineName("${report.id}/${child.path}")) { child.execute(report) }
                     }.awaitAll()
                 } else {
-                    List(workers) { index ->
-                        val worker = index + 1
-                        async(CoroutineName("${report.id}/$path/worker-$worker")) {
-                            active.incrementAndGet()
-                            try {
-                                stage.run()
-                            } catch (cause: Throwable) {
-                                if (cause is CancellationException && !isActive) throw cause
-                                report.record(path, worker, cause)
-                                if (cause is CancellationException) throw StageExecutionException(path, cause)
-                                throw cause
-                            } finally {
-                                active.decrementAndGet()
-                            }
+                    invocations.map { worker ->
+                        async(worker + CoroutineName("${report.id}/${worker.path}")) {
+                            worker.execute(stage, report)
                         }
                     }.awaitAll()
                 }
@@ -190,14 +183,17 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
 
     fun cancelPending() {
         if (status == Status.PENDING) status = Status.CANCELLED
+        invocations.forEach { it.cancelPending() }
         children.forEach { it.cancelPending() }
     }
 
     fun snapshot(): NodeSnapshot {
         val nested = children.map { it.snapshot() }
+        val snapshots = invocations.map { it.snapshot() }
         val progress = if (nested.isEmpty()) lastProgressAt.get() else nested.mapNotNull { it.lastProgressAt }.maxOrNull()
         return NodeSnapshot(
-            path, status, startedAt, finishedAt, workers, active.get(), received.get(), emitted.get(), nested, progress,
+            path, status, startedAt, finishedAt, workers, snapshots.count { it.status == Status.RUNNING },
+            received.get(), emitted.get(), nested, progress, snapshots,
         )
     }
 }

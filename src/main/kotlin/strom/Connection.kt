@@ -2,6 +2,7 @@ package strom
 
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelIterator
+import kotlinx.coroutines.currentCoroutineContext
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -57,6 +58,8 @@ public class Connection<T> internal constructor(
             discard(value)
             throw AbandonedQueueException(path, "Send to $path after all consumers returned")
         }
+        val worker = currentCoroutineContext()[Worker]
+        val pending = worker?.begin(Operation.SEND, path)
         pendingSends.incrementAndGet()
         try {
             channel.send(value)
@@ -65,7 +68,9 @@ public class Connection<T> internal constructor(
             val now = Instant.now()
             lastSentAt.advanceTo(now)
             node.lastProgressAt.advanceTo(now)
+            worker?.progress(Operation.SEND, now)
         } finally {
+            if (pending != null) worker.end(pending)
             pendingSends.decrementAndGet()
         }
     }
@@ -73,14 +78,21 @@ public class Connection<T> internal constructor(
     internal fun input(node: Node) = Input<T> {
         val iterator = channel.iterator()
         object : ChannelIterator<T> {
+            // next() is not suspending, so remember who reserved the item in hasNext().
+            private var owner: Worker? = null
+
             override suspend fun hasNext(): Boolean {
                 if (iterator in reservations) return true
+                val worker = currentCoroutineContext()[Worker]
+                val pending = worker?.begin(Operation.RECEIVE, path)
                 pendingReceives.incrementAndGet()
                 try {
                     if (!iterator.hasNext()) return false
+                    owner = worker
                     reservations.add(iterator)
                     return true
                 } finally {
+                    if (pending != null) worker.end(pending)
                     pendingReceives.decrementAndGet()
                 }
             }
@@ -93,6 +105,8 @@ public class Connection<T> internal constructor(
                 val now = Instant.now()
                 lastReceivedAt.advanceTo(now)
                 node.lastProgressAt.advanceTo(now)
+                owner?.progress(Operation.RECEIVE, now)
+                owner = null
             }
         }
     }
