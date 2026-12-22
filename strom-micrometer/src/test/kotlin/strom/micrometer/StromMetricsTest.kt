@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -177,6 +178,19 @@ class StromMetricsTest {
         assertEquals(1L, outcomes("cancelled"))
         metrics.shutdown()
         poll.join()
+    }
+
+    @Test
+    fun `manual collection ignores reader scope cancellation without registering new gauges`() = runTest {
+        val owner = Job()
+        val metrics = StromMetrics(registry, meters, CoroutineScope(coroutineContext + owner))
+        pipeline(CompletableDeferred(), 2).start(backgroundScope, registry)
+        testScheduler.runCurrent()
+        metrics.collect()
+        assertEquals(1.0, gauge("execution.running"))
+        owner.cancelAndJoin()
+        repeat(2) { metrics.collect() }
+        assertNull(meters.find("strom.execution.running").gauge())
     }
 
     @Test

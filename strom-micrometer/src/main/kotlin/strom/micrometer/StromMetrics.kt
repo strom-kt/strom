@@ -2,9 +2,11 @@ package strom.micrometer
 
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Tags
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import strom.ExecutionRegistry
 import strom.ExecutionSnapshot
@@ -31,6 +33,7 @@ public class StromMetrics(
         try {
             for (snapshot in subscription) finish(snapshot)
         } catch (failure: Throwable) {
+            if (failure is CancellationException && !isActive) throw failure
             synchronized(this@StromMetrics) { readerFailure = failure }
             // Overflow belongs to this subscription. Other failures retain normal scope propagation.
             if (failure !is SubscriptionOverflowException) throw failure

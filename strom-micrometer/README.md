@@ -42,6 +42,7 @@ subscription, not that Micrometer has processed the event yet.
 Use one collector per meter namespace. `close()` stops accepting events without
 waiting. `shutdown(timeout = 1.seconds)` also waits for the reader to drain.
 Stopping removes live gauges and leaves counters and timers in the registry.
+Once the reader stops because its scope was cancelled, `collect()` does nothing.
 If the completion reader fails, subsequent `collect()` calls rethrow the cause
 so an external scheduler can report the failure.
 If the completion queue fills (`capacity = 1000` by default), accepted events
