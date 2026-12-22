@@ -1,2 +1,2 @@
 rootProject.name = "strom"
-include("example")
+include("strom-core", "strom-micrometer", "example")

@@ -290,7 +290,7 @@ in the reader's scope: `shutdown` joins the job without rethrowing its failure.
 
 ## Executable examples
 
-- [PipelineTest](src/test/kotlin/strom/PipelineTest.kt): competing workers, cache hits bypassing batched misses, shared outputs and an error writer.
-- [ExecutionTest](src/test/kotlin/strom/ExecutionTest.kt): backpressure, concurrent runs, supervision, cancellation, multiple inputs, parallel producers and invalid graphs.
-- [OwnershipTest](src/test/kotlin/strom/OwnershipTest.kt): undelivered items during cancellation, iterator abandonment and rejected sends.
-- [UploadTest](src/test/kotlin/strom/UploadTest.kt): real temporary files and a simulated upload service. The uploader deletes files it receives; the application owns cleanup of unconsumed files on cancellation.
+- [PipelineTest](strom-core/src/test/kotlin/strom/PipelineTest.kt): competing workers, cache hits bypassing batched misses, shared outputs and an error writer.
+- [ExecutionTest](strom-core/src/test/kotlin/strom/ExecutionTest.kt): backpressure, concurrent runs, supervision, cancellation, multiple inputs, parallel producers and invalid graphs.
+- [OwnershipTest](strom-core/src/test/kotlin/strom/OwnershipTest.kt): undelivered items during cancellation, iterator abandonment and rejected sends.
+- [UploadTest](strom-core/src/test/kotlin/strom/UploadTest.kt): real temporary files and a simulated upload service. The uploader deletes files it receives; the application owns cleanup of unconsumed files on cancellation.
