@@ -67,12 +67,20 @@ internal class Worker(private val stagePath: String, private val number: Int) : 
     @Synchronized fun begin(operation: Operation, channel: String): PendingOperation =
         PendingOperation(operation, channel, Instant.now()).also { pending.add(it) }
 
-    @Synchronized fun end(operation: PendingOperation) {
+    @Synchronized fun end(operation: PendingOperation, sentAt: Instant? = null) {
         pending.remove(operation)
+        if (sentAt != null) {
+            emitted++
+            advanceTo(sentAt)
+        }
     }
 
-    @Synchronized fun progress(operation: Operation, now: Instant) {
-        if (operation == Operation.SEND) emitted++ else received++
+    @Synchronized fun received(now: Instant) {
+        received++
+        advanceTo(now)
+    }
+
+    private fun advanceTo(now: Instant) {
         if (lastProgressAt == null || now > lastProgressAt) lastProgressAt = now
     }
 

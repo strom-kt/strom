@@ -1,5 +1,6 @@
 package strom
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -28,35 +29,48 @@ public class Dag internal constructor(public val name: String, private val build
                 try {
                     channel.cancel()
                 } catch (failure: Exception) {
-                    // Kotlin wraps failures from buffered undelivered-element handlers.
-                    val cause = failure.cause
-                    if (cause is Error) throw cause
                     report.recordCleanup(channel.path, failure)
                 }
             }
         }
 
         var started = false
-        val job = scope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
-            started = true
-            try {
-                root.execute(report)
-            } catch (failure: Throwable) {
-                // Finish cleanup before a concurrent await() can observe a completed job.
-                abort()
-                throw failure
-            }
-        }
         val notified = if (registry != null) CompletableDeferred<Unit>() else null
-        val execution = DagExecution(root, channels, job, report, notified)
-        registry?.register(execution)
-        job.invokeOnCompletion {
+        lateinit var execution: DagExecution
+        fun publish() {
             try {
-                if (!started) abort()
                 registry?.complete(execution)
             } finally {
                 notified?.complete(Unit)
             }
+        }
+
+        val job = scope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
+            started = true
+            var primary: Throwable? = null
+            try {
+                root.execute(report)
+            } catch (failure: Throwable) {
+                primary = failure
+                abort()
+                throw failure
+            } finally {
+                val fatal = report.fatalCleanup.get()
+                if (fatal != null) root.failCleanup()
+                // Failure can cancel the parent waiting for notification. Publish before propagating it.
+                if (primary != null || fatal != null) publish()
+                if (fatal != null) {
+                    if (primary == null || primary is CancellationException) throw fatal
+                    primary.addSuppressed(fatal)
+                }
+            }
+        }
+        execution = DagExecution(root, channels, job, report, notified)
+        registry?.register(execution)
+        job.invokeOnCompletion {
+            if (!started) abort()
+            // On success, commit the job outcome before publishing the final snapshot.
+            if (notified != null && !notified.isCompleted) publish()
         }
         job.start()
         return execution

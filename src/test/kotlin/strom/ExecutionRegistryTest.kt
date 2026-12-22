@@ -6,23 +6,26 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 
 class ExecutionRegistryTest {
     @Test
-    fun `parallel executions are visible independently and not retained by default`() = runTest {
-        val registry = ExecutionRegistry()
+    fun `parallel executions are visible independently with retention disabled`() = runTest {
+        val registry = ExecutionRegistry(retention = Duration.ZERO)
         val pipeline = dag("export") { stage("fetch") { Stage { awaitCancellation() } } }
         val a = pipeline.start(this, registry)
         val b = pipeline.start(this, registry)
@@ -36,6 +39,48 @@ class ExecutionRegistryTest {
         b.cancel()
         assertFailsWith<CancellationException> { b.await() }
         assertTrue(registry.finishedSnapshots().isEmpty())
+    }
+
+    @Test
+    fun `default history keeps the latest thousand completions`() = runTest {
+        val registry = ExecutionRegistry()
+        val pipeline = dag("fast") {}
+        val first = pipeline.start(this, registry)
+        first.await()
+        repeat(1000) { pipeline.run(registry) }
+        assertNull(registry.snapshot(first.id))
+        assertEquals(1000, registry.finishedSnapshots().size)
+    }
+
+    @Test
+    fun `run queues failure before propagating it even without history`() = runTest {
+        val registry = ExecutionRegistry(Duration.ZERO)
+        val alerts = registry.subscribe("alerts")
+        val pipeline = dag("export") { stage("fetch") { Stage { error("fetch failed") } } }
+        withContext(Dispatchers.Default) {
+            assertFailsWith<IllegalStateException> { pipeline.run(registry) }
+            alerts.close()
+            assertEquals(Status.FAILED, alerts.drain().single().root.status)
+        }
+    }
+
+    @Test
+    fun `only the overflowing subscription fails after draining accepted events`() = runTest {
+        val registry = ExecutionRegistry()
+        val slow = registry.subscribe("audit", capacity = 1)
+        val fast = registry.subscribe("metrics", capacity = 3)
+        val pipeline = dag("fast") {}
+        repeat(3) { pipeline.run(registry) }
+        fast.close()
+        val all = fast.drain()
+        assertEquals(3, all.size)
+        assertTrue(all.all { it.root.status == Status.COMPLETED })
+        val reader = slow.iterator()
+        assertTrue(reader.hasNext())
+        assertSame(all.first(), reader.next())
+        val failure = assertFailsWith<SubscriptionOverflowException> { reader.hasNext() }
+        assertEquals("audit", failure.consumer)
+        assertEquals(1, failure.capacity)
     }
 
     @Test
@@ -57,34 +102,69 @@ class ExecutionRegistryTest {
     }
 
     @Test
-    fun `listeners share the retained snapshot and unsubscribe independently despite an exception`() = runTest {
-        val registry = ExecutionRegistry(retention = 60.seconds)
-        val observed = mutableListOf<ExecutionSnapshot>()
-        val listener: (ExecutionSnapshot) -> Unit = { observed.add(it) }
-        val first = registry.onCompletion(listener)
-        val broken = registry.onCompletion { error("listener failed") }
-        registry.onCompletion(listener)
+    fun `subscriptions share snapshots without replay and close independently`() = runTest {
+        val registry = ExecutionRegistry()
         val pipeline = dag("fast") { stage("done") { Stage {} } }
         pipeline.run(registry)
-        assertEquals(2, observed.size)
-        assertSame(observed.first(), observed.last())
-        assertSame(observed.first(), registry.snapshot(observed.first().id))
-        first.close()
-        first.close()
-        broken.close()
+        val first = registry.subscribe("one")
+        val second = registry.subscribe("two")
         pipeline.run(registry)
-        assertEquals(3, observed.size)
-        assertSame(registry.finishedSnapshots().last(), observed.last())
+        first.close()
+        first.close()
+        pipeline.run(registry)
+        second.close()
+        val both = second.drain()
+        assertEquals(2, both.size)
+        assertSame(first.drain().single(), both.first())
+        assertSame(registry.finishedSnapshots().last(), both.last())
+    }
+
+    @Test
+    fun `shutdown drains buffered events within a configurable deadline`() = runTest {
+        val registry = ExecutionRegistry()
+        val events = registry.subscribe("audit")
+        val pipeline = dag("fast") {}
+        repeat(2) { pipeline.run(registry) }
+        val processed = mutableListOf<ExecutionSnapshot>()
+        val reader = launch { for (event in events) { delay(600); processed.add(event) } }
+        events.shutdown(reader, 1500.milliseconds)
+        assertEquals(registry.finishedSnapshots(), processed)
+        assertTrue(reader.isCompleted)
+    }
+
+    @Test
+    fun `shutdown reports abandoned events even if the reader already stopped`() = runTest {
+        val registry = ExecutionRegistry()
+        val events = registry.subscribe("audit")
+        val reader = launch { for (event in events) break }
+        repeat(3) { dag("fast") {}.run(registry) }
+        reader.join()
+        val failure = assertFailsWith<IllegalStateException> { events.shutdown(reader) }
+        assertEquals("Event consumer audit stopped early; 2 queued events discarded", failure.message)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `shutdown timeout discards only queued events and cancels the stuck reader`() = runTest {
+        val registry = ExecutionRegistry()
+        val events = registry.subscribe("audit")
+        val reader = launch { for (event in events) awaitCancellation() }
+        repeat(4) { dag("fast") {}.run(registry) }
+        testScheduler.runCurrent()
+        val start = testScheduler.currentTime
+        val failure = assertFailsWith<ConsumerShutdownTimeoutException> { events.shutdown(reader) }
+        assertEquals(1000L, testScheduler.currentTime - start)
+        assertEquals("audit", failure.consumer)
+        assertEquals(1.seconds, failure.timeout)
+        assertEquals(3, failure.discarded)
+        assertTrue(reader.isCancelled)
+        assertTrue(events.drain().isEmpty())
     }
 
     @Test
     fun `failed execution reports the worker and completed queue cleanup before notification`() = runTest {
         val registry = ExecutionRegistry()
-        val snapshots = mutableListOf<ExecutionSnapshot>()
-        registry.onCompletion {
-            assertTrue(registry.runningSnapshots().isEmpty())
-            snapshots.add(it)
-        }
+        val snapshots = registry.subscribe("failures")
         supervisorScope {
             val run = dag("outer") {
                 val q = channel<Int>("q", onUndelivered = { error("cleanup") })
@@ -98,7 +178,9 @@ class ExecutionRegistryTest {
             }.start(this, registry)
             assertFailsWith<IllegalStateException> { run.await() }
         }
-        val final = snapshots.single()
+        assertTrue(registry.runningSnapshots().isEmpty())
+        snapshots.close()
+        val final = snapshots.drain().single()
         val worker = final.root.child("inner").child("source").workerSnapshots.single()
         assertEquals("outer/inner/source/worker-1", worker.path)
         assertEquals(worker.path, final.firstFailure?.path)
@@ -110,28 +192,33 @@ class ExecutionRegistryTest {
     @Test
     fun `already cancelled scope still reports one terminal snapshot`() = runTest {
         val registry = ExecutionRegistry()
-        val snapshots = mutableListOf<ExecutionSnapshot>()
-        registry.onCompletion { snapshots.add(it) }
+        val snapshots = registry.subscribe("cancelled")
         val scope = CoroutineScope(Job().apply { cancel() })
         val run = dag("test") { stage("never") { Stage { error("unexpected") } } }.start(scope, registry)
         assertFailsWith<CancellationException> { run.await() }
         assertTrue(registry.runningSnapshots().isEmpty())
-        assertEquals(Status.CANCELLED, snapshots.single().root.child("never").workerSnapshots.single().status)
+        snapshots.close()
+        assertEquals(Status.CANCELLED, snapshots.drain().single().root.child("never").workerSnapshots.single().status)
     }
 
     @Test
     fun `concurrent short executions deliver once even without polling`() = runTest {
         val registry = ExecutionRegistry()
-        val snapshots = ConcurrentLinkedQueue<ExecutionSnapshot>()
-        registry.onCompletion { snapshots.add(it) }
+        val events = registry.subscribe("metrics", capacity = 100)
         val gate = CompletableDeferred<Unit>()
         val pipeline = dag("fast") { stage("wait") { Stage { gate.await() } } }
         withContext(Dispatchers.Default) {
             val runs = List(100) { pipeline.start(this, registry) }
             gate.complete(Unit)
             runs.forEach { it.await() }
+            events.close()
+            val snapshots = events.drain()
             assertEquals(runs.size, snapshots.size)
             assertEquals(runs.map { it.id }.toSet(), snapshots.map { it.id }.toSet())
         }
+    }
+
+    private suspend fun CompletionSubscription.drain(): List<ExecutionSnapshot> = buildList {
+        for (snapshot in this@drain) add(snapshot)
     }
 }

@@ -2,6 +2,7 @@ package strom
 
 import java.util.UUID
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -11,7 +12,7 @@ public class ExecutionRegistry internal constructor(
     private val maxRetainedExecutions: Int,
     private val clock: TimeSource,
 ) {
-    public constructor(retention: Duration = Duration.ZERO, maxRetainedExecutions: Int = 1000) :
+    public constructor(retention: Duration = 10.minutes, maxRetainedExecutions: Int = 1000) :
         this(retention, maxRetainedExecutions, TimeSource.Monotonic)
 
     init {
@@ -22,7 +23,7 @@ public class ExecutionRegistry internal constructor(
     private class Entry(val snapshot: ExecutionSnapshot, val added: TimeMark)
     private val running = mutableMapOf<UUID, DagExecution>()
     private val finished = linkedMapOf<UUID, Entry>()
-    private val listeners = mutableMapOf<Any, (ExecutionSnapshot) -> Unit>()
+    private val subscriptions = mutableSetOf<CompletionSubscription>()
 
     public fun runningSnapshots(): List<ExecutionSnapshot> =
         synchronized(this) { running.values.toList() }.map { it.snapshot() }
@@ -42,11 +43,13 @@ public class ExecutionRegistry internal constructor(
         return execution?.snapshot()
     }
 
-    /** Synchronous, no replay. Different executions may notify the same listener concurrently. */
-    public fun onCompletion(listener: (ExecutionSnapshot) -> Unit): AutoCloseable {
-        val key = Any()
-        synchronized(this) { listeners[key] = listener }
-        return AutoCloseable { synchronized(this) { listeners.remove(key) } }
+    /** Each subscription receives future completions through its own bounded queue. */
+    @Synchronized public fun subscribe(name: String, capacity: Int = 1000): CompletionSubscription {
+        require(name.isNotBlank()) { "A completion consumer needs a name" }
+        require(capacity in 1 until Int.MAX_VALUE) { "Expected a positive bounded capacity for $name" }
+        return CompletionSubscription(name, capacity) { subscription ->
+            synchronized(this) { subscriptions.remove(subscription) }
+        }.also { subscriptions.add(it) }
     }
 
     @Synchronized internal fun register(execution: DagExecution) {
@@ -61,17 +64,9 @@ public class ExecutionRegistry internal constructor(
                 finished[execution.id] = Entry(snapshot, clock.markNow())
                 evict()
             }
-            listeners.values.toList()
+            subscriptions.toList()
         }
-        for (listener in subscribers) {
-            try {
-                listener(snapshot)
-            } catch (failure: Exception) {
-                System.getLogger("strom.ExecutionRegistry").log(
-                    System.Logger.Level.WARNING, "Completion listener failed for ${execution.id}", failure,
-                )
-            }
-        }
+        subscribers.forEach { it.offer(snapshot) }
     }
 
     private fun evict() {

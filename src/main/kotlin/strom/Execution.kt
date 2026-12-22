@@ -20,7 +20,6 @@ public class DagExecution internal constructor(
 ) {
     public val id: UUID = report.id
     public suspend fun await() {
-        // A completed job can be observed while its completion handler is still running.
         notified?.await()
         job.await()
     }
@@ -70,6 +69,7 @@ internal class ExecutionReport {
     val id: UUID = UUID.randomUUID()
     val firstFailure = AtomicReference<Failure?>(null)
     val cleanupFailures = AtomicReference(CleanupFailures())
+    val fatalCleanup = AtomicReference<Error?>()
 
     fun recordCleanup(path: String, cause: Throwable) {
         cleanupFailures.updateAndGet {
@@ -179,6 +179,10 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
         } finally {
             finishedAt = Instant.now()
         }
+    }
+
+    fun failCleanup() {
+        status = Status.FAILED
     }
 
     fun cancelPending() {

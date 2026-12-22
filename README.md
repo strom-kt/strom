@@ -121,12 +121,17 @@ cancelled pending sends that never reached a consumer, and items reserved by
 `hasNext()` but never taken. The callback runs synchronously and may run on
 different threads. Keep it fast, thread-safe, non-blocking and non-throwing.
 If a callback throws an `Exception`, Strom continues releasing other items and
-queues. JVM `Error`s can interrupt cleanup and are not counted here. Inspect
+queues. Inspect
 `run.snapshot().cleanupFailures.count` and `.first` for the total and the first
 error's channel path, exception type, message and time. Strom does not retry
 releases or change the execution outcome. A handled send timeout can therefore
 leave cleanup errors even on a successful run. Use `start()` and retain the
 handle if you need these diagnostics.
+
+Strom saves the first JVM `Error` from an undelivered-item callback separately
+and rethrows it after cleanup, even for a cancelled send. If the stage already
+failed with a non-cancellation exception, that exception stays primary and
+the cleanup error appears in its suppressed exceptions.
 
 For blocking cleanup, such as deleting a temporary workspace, use a `finally`
 block around the run and an appropriate dispatcher instead.
@@ -201,33 +206,62 @@ Share one optional registry across the executions you want to observe:
 import kotlin.time.Duration.Companion.minutes
 
 val registry = ExecutionRegistry(retention = 5.minutes, maxRetainedExecutions = 1000)
-val subscription = registry.onCompletion { final ->
-    final.firstFailure?.let { println("${final.id} failed at ${it.path}: ${it.message}") }
-}
-try {
-    val execution = squares.start(scope, registry)
-    println(registry.runningSnapshots())
-    execution.await()
-    println(registry.snapshot(execution.id))
-} finally {
-    subscription.close()
-}
+val execution = squares.start(scope, registry)
+println(registry.runningSnapshots())
+execution.await()
+println(registry.snapshot(execution.id))
 ```
 
 `squares.run(registry)` also registers the execution. A live query samples the
 runs present when the query starts; they can finish while it samples them.
-`ExecutionRegistry()` keeps no history. With retention enabled, `finishedSnapshots()`
+`ExecutionRegistry()` retains up to 1,000 final snapshots for up to 10 minutes.
+Pass `retention = Duration.ZERO` to disable history. `finishedSnapshots()`
 returns final snapshots oldest first, up to the time or count limit. Expiration
 is lazy on completion or history lookup. `snapshot(id)` checks both sets and
 returns null for unknown or expired IDs. Execution handles still work after eviction.
 
-After cleanup, Strom removes the run from the live set and broadcasts the same
-final snapshot to all current subscriptions, even with zero retention. There is
-no replay. Closing a subscription does not interrupt a notification already in
-flight. Listeners run synchronously outside the registry lock, before `await()`
-returns to an active caller. Keep them fast and thread-safe: different runs can
-finish concurrently. Strom logs listener exceptions and continues notifying the
-others without changing the run's outcome. JVM errors are not isolated.
+## How do I consume completion events?
+
+Subscribe before starting runs. Each subscription gets a separate bounded channel
+(default capacity 1,000) with no replay. After cleanup, Strom offers the same final
+snapshot to each subscriber, even with zero retention. `run(registry)` enqueues
+failures before propagating them. It never waits for processing or buffer space.
+Use an application-owned, supervised scope for readers so a failure in one reader
+cannot cancel the others or the DAG. Use a dispatching context, not `Unconfined`.
+
+```kotlin
+val alerts = registry.subscribe("alerts", capacity = 100)
+val reader = applicationScope.launch {
+    try {
+        for (snapshot in alerts) {
+            snapshot.firstFailure?.let { println("${snapshot.id} failed at ${it.path}: ${it.message}") }
+        }
+    } catch (failure: SubscriptionOverflowException) {
+        println(failure.message)
+    } finally {
+        alerts.close()
+    }
+}
+
+// After all executions finish, before cancelling applicationScope:
+try {
+    alerts.shutdown(reader)
+} catch (failure: ConsumerShutdownTimeoutException) {
+    println(failure.message)
+}
+```
+
+Overflow disconnects only the full subscription. Its reader drains accepted events
+then sees `SubscriptionOverflowException`. The rejected event and later events
+do not enter that queue. Subscribe again to receive future completions.
+
+`close()` stops delivery and leaves buffered events readable. `shutdown(reader)`
+also waits up to one second for that reader (override with `timeout`). On timeout
+it requests cancellation and reports the consumer name, timeout and number of
+queued events discarded. An event already taken by the reader is excluded; Kotlin
+cannot forcibly stop non-cooperative code. A reader that exits early with queued
+events also causes shutdown to report the discarded count. Handle reader failures
+in the reader's scope: `shutdown` joins the job without rethrowing its failure.
 
 ## Executable examples
 

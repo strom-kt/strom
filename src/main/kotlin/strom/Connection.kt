@@ -46,6 +46,9 @@ public class Connection<T> internal constructor(
         outstanding.decrementAndGet()
         try {
             onUndelivered?.invoke(value)
+        } catch (fatal: Error) {
+            // Kotlin can route exceptions from a cancelled send to the uncaught handler.
+            report.fatalCleanup.compareAndSet(null, fatal)
         } catch (failure: Exception) {
             report.recordCleanup(path, failure)
         }
@@ -61,16 +64,16 @@ public class Connection<T> internal constructor(
         val worker = currentCoroutineContext()[Worker]
         val pending = worker?.begin(Operation.SEND, path)
         pendingSends.incrementAndGet()
+        var sentAt: Instant? = null
         try {
             channel.send(value)
             sent.incrementAndGet()
             node.emitted.incrementAndGet()
-            val now = Instant.now()
-            lastSentAt.advanceTo(now)
-            node.lastProgressAt.advanceTo(now)
-            worker?.progress(Operation.SEND, now)
+            sentAt = Instant.now()
+            lastSentAt.advanceTo(sentAt)
+            node.lastProgressAt.advanceTo(sentAt)
         } finally {
-            if (pending != null) worker.end(pending)
+            if (pending != null) worker.end(pending, sentAt)
             pendingSends.decrementAndGet()
         }
     }
@@ -105,7 +108,7 @@ public class Connection<T> internal constructor(
                 val now = Instant.now()
                 lastReceivedAt.advanceTo(now)
                 node.lastProgressAt.advanceTo(now)
-                owner?.progress(Operation.RECEIVE, now)
+                owner?.received(now)
                 owner = null
             }
         }

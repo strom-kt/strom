@@ -16,6 +16,29 @@ import kotlin.test.assertTrue
 
 class OwnershipTest {
     @Test
+    fun `a fatal release on a suspended send reaches await after other items are released`() = runTest {
+        supervisorScope {
+            val released = mutableListOf<Int>()
+            val execution = dag("export") {
+                val items = channel<Int>("items", 1) {
+                    released.add(it)
+                    if (it == 2) throw InternalError("suspended release")
+                }
+                stage("produce") { Generate(1..2, to(items)) }
+                stage("wait") { from(items); Stage { awaitCancellation() } }
+            }.start(this)
+            testScheduler.runCurrent()
+            assertEquals(1, execution.snapshot().channel("items").pendingSends)
+            execution.cancel()
+            val failure = assertFailsWith<InternalError> { execution.await() }
+            assertEquals("suspended release", failure.message)
+            assertEquals(listOf(1, 2), released.sorted())
+            assertEquals(Status.FAILED, execution.snapshot().root.status)
+            assertEquals(0L, execution.snapshot().cleanupFailures.count)
+        }
+    }
+
+    @Test
     fun `JVM errors escape cleanup for buffered and reserved items`() = runTest {
         for (reserve in listOf(false, true)) supervisorScope {
             val execution = dag("export") {
