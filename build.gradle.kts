@@ -20,7 +20,7 @@ subprojects {
     }
 
     plugins.withId("maven-publish") {
-        group = "io.github.fflechtmann"
+        group = "io.github.strom-kt"
         version = "0.1.0-SNAPSHOT"
         extensions.configure<PublishingExtension> {
             publications.create<MavenPublication>("library") { from(components["java"]) }
