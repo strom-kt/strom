@@ -46,7 +46,11 @@ public data class ExecutionSnapshot(
         ?: throw NoSuchElementException("No channel at ${root.path}/$path")
 }
 
-public data class CleanupFailures(val count: Long = 0, val first: CleanupFailure? = null)
+public data class CleanupFailures(
+    val count: Long = 0,
+    val first: CleanupFailure? = null,
+    val fatal: CleanupFailure? = null,
+)
 
 public data class CleanupFailure(
     val channelPath: String,
@@ -72,9 +76,13 @@ internal class ExecutionReport {
     val fatalCleanup = AtomicReference<Error?>()
 
     fun recordCleanup(path: String, cause: Throwable) {
-        cleanupFailures.updateAndGet {
-            val first = it.first ?: CleanupFailure(path, cause.javaClass.name, cause.message, Instant.now())
-            CleanupFailures(it.count + 1, first)
+        val failure = CleanupFailure(path, cause.javaClass.name, cause.message, Instant.now())
+        if (cause is Error) {
+            if (fatalCleanup.compareAndSet(null, cause)) {
+                cleanupFailures.updateAndGet { it.copy(fatal = failure) }
+            }
+        } else {
+            cleanupFailures.updateAndGet { it.copy(count = it.count + 1, first = it.first ?: failure) }
         }
     }
 

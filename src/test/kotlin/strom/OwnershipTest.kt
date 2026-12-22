@@ -35,7 +35,44 @@ class OwnershipTest {
             assertEquals(listOf(1, 2), released.sorted())
             assertEquals(Status.FAILED, execution.snapshot().root.status)
             assertEquals(0L, execution.snapshot().cleanupFailures.count)
+            val fatal = assertNotNull(execution.snapshot().cleanupFailures.fatal)
+            assertEquals("export/items", fatal.channelPath)
+            assertEquals(InternalError::class.java.name, fatal.exceptionType)
+            assertEquals(failure.message, fatal.message)
         }
+    }
+
+    @Test
+    fun `subscribers see the first fatal cleanup error alongside later ordinary failures`() = runTest {
+        val registry = ExecutionRegistry()
+        val alerts = registry.subscribe("alerts")
+        val pipeline = dag("export") {
+            val items = channel<Int>("items", capacity = 0) {
+                if (it == 2) throw IOException("ordinary")
+                throw InternalError("fatal $it")
+            }
+            stage("produce") {
+                val output = to(items)
+                Stage { for (item in 1..3) withTimeoutOrNull(10) { output.send(item) } }
+            }
+            stage("wait") {
+                val input = from(items)
+                Stage { delay(100); for (item in input) error("unexpected $item") }
+            }
+        }
+        val failure = assertFailsWith<InternalError> { pipeline.run(registry) }
+        alerts.close()
+        val iterator = alerts.iterator()
+        assertTrue(iterator.hasNext())
+        val snapshot = iterator.next()
+        assertEquals(Status.FAILED, snapshot.root.status)
+        assertNull(snapshot.firstFailure)
+        assertEquals(1L, snapshot.cleanupFailures.count)
+        assertEquals("ordinary", snapshot.cleanupFailures.first?.message)
+        val fatal = assertNotNull(snapshot.cleanupFailures.fatal)
+        assertEquals("fatal 1", failure.message)
+        assertEquals(failure.message, fatal.message)
+        assertTrue(fatal.occurredAt <= snapshot.capturedAt)
     }
 
     @Test

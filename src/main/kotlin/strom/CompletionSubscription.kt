@@ -1,8 +1,12 @@
 package strom
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelIterator
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -42,12 +46,15 @@ public class CompletionSubscription internal constructor(
 
     /** Stop delivery and wait for the reader. Only events still in the queue count as discarded. */
     public suspend fun shutdown(reader: Job, timeout: Duration = 1.seconds) {
-        require(timeout.isPositive()) { "Shutdown timeout must be positive" }
+        require(timeout.isPositive() && timeout.isFinite()) { "Shutdown timeout must be positive and finite" }
         close()
-        val timedOut = withTimeoutOrNull(timeout) { reader.join() } == null
+        val timedOut = withContext(NonCancellable) {
+            withTimeoutOrNull(timeout) { reader.join() } == null
+        }
         if (timedOut) reader.cancel()
         var discarded = 0
         while (events.tryReceive().isSuccess) discarded++
+        currentCoroutineContext().ensureActive()
         if (timedOut) throw ConsumerShutdownTimeoutException(name, timeout, discarded)
         check(discarded == 0) { "Event consumer $name stopped early; $discarded queued events discarded" }
     }

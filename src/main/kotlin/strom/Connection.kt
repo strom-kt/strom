@@ -46,10 +46,8 @@ public class Connection<T> internal constructor(
         outstanding.decrementAndGet()
         try {
             onUndelivered?.invoke(value)
-        } catch (fatal: Error) {
-            // Kotlin can route exceptions from a cancelled send to the uncaught handler.
-            report.fatalCleanup.compareAndSet(null, fatal)
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
+            // Kotlin can route errors from a cancelled send to the uncaught handler.
             report.recordCleanup(path, failure)
         }
     }

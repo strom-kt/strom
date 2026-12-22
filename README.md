@@ -1,6 +1,25 @@
 # Strom
 
-Strom runs typed work queues and stages in the caller's Kotlin coroutine scope.
+Strom is a Kotlin coroutine library for orchestrating concurrent, I/O-intensive
+workloads. It connects stages with bounded, typed channels to form a directed
+acyclic graph (DAG) that runs in the caller's scope without a separate execution engine.
+
+Strom is designed for pipelines that spend most of their time waiting for
+databases, HTTP services, message brokers or file storage. It prioritizes
+structured concurrency, backpressure, resource ownership and observability
+over maximum per-item throughput.
+
+## Design principles
+
+- Stages define their own typed inputs, outputs and business logic.
+- Strom orchestrates workers and manages channel lifetimes.
+- The application owns coroutine scopes and decides which executions share failures.
+- Consumers of a work queue compete for items. Each item goes to one consumer.
+- Strom exposes snapshots and completion events. The application decides when to sample, log and alert.
+- The core stays independent of application frameworks and monitoring backends.
+
+## Getting started
+
 Use JDK 17 and `./gradlew clean test` to run the tests.
 
 ## Try a catalog export
@@ -128,8 +147,10 @@ releases or change the execution outcome. A handled send timeout can therefore
 leave cleanup errors even on a successful run. Use `start()` and retain the
 handle if you need these diagnostics.
 
-Strom saves the first JVM `Error` from an undelivered-item callback separately
-and rethrows it after cleanup, even for a cancelled send. If the stage already
+`cleanupFailures.fatal` describes the first JVM `Error` from an undelivered-item
+callback. It includes the channel path, type, message and time without changing
+the ordinary exception count or `firstFailure`. Strom rethrows the error after
+cleanup, even for a cancelled send. If the stage already
 failed with a non-cancellation exception, that exception stays primary and
 the cleanup error appears in its suppressed exceptions.
 
@@ -235,6 +256,7 @@ val reader = applicationScope.launch {
     try {
         for (snapshot in alerts) {
             snapshot.firstFailure?.let { println("${snapshot.id} failed at ${it.path}: ${it.message}") }
+            snapshot.cleanupFailures.fatal?.let { println("${snapshot.id} cleanup failed at ${it.channelPath}: ${it.message}") }
         }
     } catch (failure: SubscriptionOverflowException) {
         println(failure.message)
@@ -256,7 +278,10 @@ then sees `SubscriptionOverflowException`. The rejected event and later events
 do not enter that queue. Subscribe again to receive future completions.
 
 `close()` stops delivery and leaves buffered events readable. `shutdown(reader)`
-also waits up to one second for that reader (override with `timeout`). On timeout
+also waits up to one second for that reader (override with a positive, finite
+`timeout`). Cancelling the caller before or during shutdown still gives the reader
+that grace period. Strom finishes cleanup before propagating caller cancellation,
+which takes precedence over shutdown errors. On timeout
 it requests cancellation and reports the consumer name, timeout and number of
 queued events discarded. An event already taken by the reader is excluded; Kotlin
 cannot forcibly stop non-cooperative code. A reader that exits early with queued

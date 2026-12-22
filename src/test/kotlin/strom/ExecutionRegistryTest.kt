@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -130,6 +131,44 @@ class ExecutionRegistryTest {
         events.shutdown(reader, 1500.milliseconds)
         assertEquals(registry.finishedSnapshots(), processed)
         assertTrue(reader.isCompleted)
+    }
+
+    @Test
+    fun `cancellation before or during shutdown still cancels the reader and drains the queue`() = runTest {
+        for (alreadyCancelled in listOf(true, false)) {
+            val registry = ExecutionRegistry()
+            val events = registry.subscribe("audit")
+            val reader = backgroundScope.launch { for (event in events) awaitCancellation() }
+            repeat(3) { dag("fast") {}.run(registry) }
+            testScheduler.runCurrent()
+            var cancelled = false
+            val caller = launch {
+                if (alreadyCancelled) cancel()
+                try {
+                    events.shutdown(reader, 100.milliseconds)
+                } catch (failure: CancellationException) {
+                    cancelled = true
+                    throw failure
+                }
+            }
+            testScheduler.runCurrent()
+            caller.cancel()
+            caller.join()
+            assertTrue(cancelled)
+            assertTrue(reader.isCancelled)
+            assertTrue(events.drain().isEmpty())
+        }
+    }
+
+    @Test
+    fun `shutdown rejects an unbounded wait before closing the subscription`() = runTest {
+        val registry = ExecutionRegistry()
+        val events = registry.subscribe("audit")
+        val reader = launch {}.also { it.join() }
+        assertFailsWith<IllegalArgumentException> { events.shutdown(reader, Duration.INFINITE) }
+        dag("fast") {}.run(registry)
+        events.close()
+        assertEquals(1, events.drain().size)
     }
 
     @Test
