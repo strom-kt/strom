@@ -19,7 +19,7 @@ over maximum per-item throughput.
 - An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.
 - Execution snapshots expose queue depths, pending operations, worker progress and the first failure Strom observed.
 
-## 1. Run two stages and log the final snapshot
+## 1. Example: Simple DAG with 2 stages and 1 channel
 
 `read` sends three product IDs to `save`, which simulates a database write
 for each ID. Use `from` and `to` to wire the channel and `work` to define what each worker does.
@@ -90,7 +90,7 @@ Caused by: java.lang.IllegalStateException: Unknown product 2
 Use `pipeline.start(scope)` if you need to inspect or cancel a running pipeline.
 The handle's `await()` returns the same kind of snapshot or throws the same exception.
 
-## 2. Batch cache misses separately from processing
+## 2. Example: More complex DAG with caching and batching
 
 Cache hits go straight to `products`. Fetch up to three missing IDs per request,
 then process up to four products per batch regardless of where they came from.
@@ -151,7 +151,7 @@ With two hits, the fetch workers share two requests of sizes 3 and 2. With
 4 then 3 products. Order can vary. `products` stays open until lookup and both
 fetch workers finish, then `Batch` flushes the remainder.
 
-## 3. Extract a reusable stage with Spring Boot
+## 3. Example: Reusable stage with Spring Boot
 
 Move the fetch loop into a bean. Inject a `ProductClient` whose `fetch` method
 accepts a list of IDs and returns product names. Pass the channels separately
@@ -183,7 +183,7 @@ stage("fetch", workers = 2) {
 share it. The singleton client must support concurrent calls across runs.
 Without Spring, construct `ProductFetcher(client)` directly.
 
-## 4. Monitor concurrent runs with strom-micrometer
+## 4. Example: Monitoring concurrent runs with strom-micrometer
 
 The optional `strom-micrometer` module includes `strom-core`. Run the first
 pipeline twice with one collector and your application's `MeterRegistry`:
