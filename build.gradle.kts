@@ -1,7 +1,11 @@
+import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import org.gradle.jvm.tasks.Jar
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
 plugins {
     kotlin("jvm") version "2.3.21" apply false
+    id("org.jetbrains.dokka") version "2.3.1" apply false
+    id("com.vanniktech.maven.publish") version "0.37.0" apply false
 }
 
 subprojects {
@@ -19,11 +23,40 @@ subprojects {
         tasks.withType<Test>().configureEach { useJUnitPlatform() }
     }
 
-    plugins.withId("maven-publish") {
+    plugins.withId("com.vanniktech.maven.publish") {
         group = "io.github.strom-kt"
-        version = "0.1.0-SNAPSHOT"
-        extensions.configure<PublishingExtension> {
-            publications.create<MavenPublication>("library") { from(components["java"]) }
+        version = providers.gradleProperty("releaseVersion").getOrElse("0.1.0-SNAPSHOT")
+        extensions.configure<MavenPublishBaseExtension> {
+            publishToMavenCentral(automaticRelease = false)
+            signAllPublications()
+            pom {
+                url.set("https://github.com/strom-kt/strom")
+                licenses {
+                    license {
+                        name.set("MIT License")
+                        url.set("https://opensource.org/license/mit")
+                    }
+                }
+                developers {
+                    developer {
+                        id.set("fabian-flechtmann")
+                        name.set("Fabian Flechtmann")
+                        url.set("https://github.com/fabian-flechtmann")
+                    }
+                }
+                scm {
+                    url.set("https://github.com/strom-kt/strom")
+                    connection.set("scm:git:https://github.com/strom-kt/strom.git")
+                    developerConnection.set("scm:git:ssh://git@github.com/strom-kt/strom.git")
+                }
+            }
         }
+        extensions.configure<PublishingExtension> {
+            repositories.maven {
+                name = "preview"
+                url = rootProject.layout.buildDirectory.dir("preview").get().asFile.toURI()
+            }
+        }
+        tasks.withType<Jar>().configureEach { from(rootProject.file("LICENSE")) { into("META-INF") } }
     }
 }

@@ -1,0 +1,37 @@
+# Releasing Strom
+
+Release `io.github.strom-kt:strom-core` and `io.github.strom-kt:strom-micrometer`
+together. The example stays local. A release tag stages both libraries for
+review in the [Central Portal](https://central.sonatype.com/publishing/deployments).
+Publishing requires a separate confirmation there.
+
+## One-time setup
+
+1. Verify the `io.github.strom-kt` namespace and create a Central Portal user token.
+2. Create a [PGP signing key](https://central.sonatype.org/publish/requirements/gpg/)
+   and distribute the public key to a supported keyserver. Use an identity you
+   are comfortable making public.
+3. Create the `maven-central` GitHub Actions environment, restrict deployments to
+   release tags and configure the following environment secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MAVEN_CENTRAL_USERNAME` | Portal token username |
+| `MAVEN_CENTRAL_PASSWORD` | Portal token password |
+| `SIGNING_KEY` | ASCII-armored private signing key, including header and footer |
+| `SIGNING_PASSWORD` | Signing key passphrase |
+
+## Release checklist
+
+1. Run `./gradlew build publishAllPublicationsToPreviewRepository` on JDK 17.
+   Inspect the snapshot under `build/preview/io/github/strom-kt/`. Check both
+   libraries' POMs, JARs, sources and documentation. This task never uploads.
+2. Confirm the sources can be distributed publicly. Tag the reviewed commit
+   `vMAJOR.MINOR.PATCH` (for example, `v0.1.0`) and push that tag. The workflow
+   tests the commit, then uses the tag without `v` as `releaseVersion` for both
+   libraries. Only the staging job needs the environment secrets.
+3. Wait for Central validation. Confirm both coordinates and the dependency from
+   Micrometer to the same version of core. Drop the deployment if anything is
+   wrong. Click **Publish** only when ready: released versions are immutable.
+4. Verify the released artifacts resolve from Maven Central and update the
+   development snapshot version in `build.gradle.kts`.
