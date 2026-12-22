@@ -22,6 +22,12 @@ over maximum per-item throughput.
 
 Use JDK 17 and `./gradlew clean test` to run the tests.
 
+`strom-core` contains the runtime and has no monitoring dependencies. The optional
+[strom-micrometer](strom-micrometer/README.md) module includes core transitively
+and reports to an application-supplied `MeterRegistry`. `example` uses core alone.
+Run `./gradlew generatePomFileForLibraryPublication` to inspect the two library
+POMs without publishing either artifact.
+
 ## Try a catalog export
 
 Run `./gradlew :example:run` and open the printed `/snapshot` URL while the

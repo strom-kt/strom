@@ -1,0 +1,209 @@
+package strom.micrometer
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import strom.ExecutionRegistry
+import strom.ExecutionSnapshot
+import strom.NodeSnapshot
+import strom.Operation
+import strom.PendingOperation
+import strom.Stage
+import strom.Status
+import strom.SubscriptionOverflowException
+import strom.WorkerSnapshot
+import strom.dag
+import java.time.Instant
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+class StromMetricsTest {
+    private val registry = ExecutionRegistry(Duration.ZERO)
+    private val meters = SimpleMeterRegistry()
+
+    private fun pipeline(gate: CompletableDeferred<Unit>, count: Int) = dag("export") {
+        dag("resolve") {
+            val queue = channel<Int>("items", 1)
+            stage("source") {
+                val output = to(queue)
+                Stage { repeat(count) { output.send(it) } }
+            }
+            stage("sink") {
+                val input = from(queue)
+                Stage { gate.await(); for (item in input) Unit }
+            }
+        }
+    }
+
+    private fun gauge(name: String) = meters.get("strom.$name").tag("dag", "export").gauge().value()
+    private fun counter(name: String) = meters.get("strom.$name").tag("dag", "export").counter().count()
+    private fun outcomes(status: String) = meters.get("strom.execution.duration")
+        .tags("dag", "export", "outcome", status).timer().count()
+
+    @Test
+    fun `maximum ages in seconds expose a stalled worker despite recent stage progress`() {
+        val now = Instant.parse("2026-01-01T00:01:00Z")
+        fun sample(age: Long): ExecutionSnapshot {
+            val start = now.minusSeconds(age)
+            val pending = PendingOperation(Operation.SEND, "export/items", start.plusMillis(500))
+            val stuck = WorkerSnapshot("export/send/worker-1", Status.RUNNING, start, null, null, 0, 0, listOf(pending))
+            val busy = stuck.copy(path = "export/send/worker-2", lastProgressAt = now, pendingOperations = emptyList())
+            val stage = NodeSnapshot("export/send", Status.RUNNING, start, null, 2, 2, 0, 0, emptyList(), now, listOf(stuck, busy))
+            val root = NodeSnapshot("export", Status.RUNNING, start, null, 0, 0, 0, 0, listOf(stage), now)
+            return ExecutionSnapshot(UUID.randomUUID(), root, emptyList(), null, now)
+        }
+        val live = LiveGauges(meters)
+        live.update(listOf(sample(40), sample(3)))
+        assertEquals(0.0, gauge("execution.progress.age.max"))
+        assertEquals(40.0, gauge("stage.worker.progress.age.max"))
+        assertEquals(39.5, gauge("channel.send.age.max"))
+        live.update(listOf(sample(3)))
+        assertEquals(2.5, gauge("channel.send.age.max"))
+    }
+
+    @Test
+    fun `parallel runs share gauges but keep distinct baselines until their final delta`() = runTest {
+        val metrics = StromMetrics(registry, meters, backgroundScope)
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val a = pipeline(first, 3).start(this, registry)
+        val b = pipeline(second, 5).start(this, registry)
+        testScheduler.runCurrent()
+        repeat(2) { metrics.collect() }
+        assertEquals(2.0, gauge("execution.running"))
+        assertEquals(2.0, gauge("channel.depth"))
+        assertEquals(2.0, gauge("channel.full"))
+        assertEquals(2.0, gauge("channel.pending.sends"))
+        assertEquals(2.0, counter("channel.sent"))
+        assertEquals(2.0, meters.get("strom.stage.workers.active").tag("stage", "resolve/source").gauge().value())
+        assertEquals(2.0, meters.get("strom.channel.sent").tag("channel", "resolve/items").counter().count())
+        first.complete(Unit)
+        a.await()
+        testScheduler.runCurrent()
+        metrics.collect()
+        assertEquals(1.0, gauge("execution.running"))
+        assertEquals(4.0, counter("channel.sent"))
+        assertEquals(3.0, counter("channel.received"))
+        second.complete(Unit)
+        b.await()
+        testScheduler.runCurrent()
+        metrics.collect()
+        assertEquals(0.0, gauge("channel.full"))
+        assertEquals(0.0, gauge("channel.send.age.max"))
+        assertEquals(0.0, gauge("execution.running"))
+        assertEquals(8.0, counter("channel.sent"))
+        assertEquals(8.0, meters.get("strom.stage.received").tag("stage", "resolve/sink").counter().count())
+        assertEquals(2L, outcomes("completed"))
+        assertTrue(meters.meters.flatMap { it.id.tags }.all { it.key in setOf("dag", "stage", "channel", "outcome") })
+        metrics.shutdown()
+        assertNull(meters.find("strom.execution.running").gauge())
+    }
+
+    @Test
+    fun `shutdown flushes short runs without polling or replaying retained history`() = runTest {
+        val history = ExecutionRegistry()
+        val pipeline = pipeline(CompletableDeferred(Unit), 7)
+        pipeline.run(history)
+        val metrics = StromMetrics(history, meters, this)
+        repeat(3) { pipeline.run(history) }
+        metrics.shutdown()
+        assertEquals(3L, outcomes("completed"))
+        assertEquals(21.0, counter("channel.received"))
+    }
+
+    @Test
+    fun `fatal cleanup and ordinary cleanup are separate from the first stage failure`() = runTest {
+        val metrics = StromMetrics(registry, meters, this)
+        val failing = dag("export") {
+            val q = channel<Int>("q") { if (it == 1) throw InternalError("fatal") else error("ordinary") }
+            dag("resolve") {
+                stage("fetch") {
+                    val output = to(q)
+                    Stage { output.send(1); output.send(2); error("request failed") }
+                }
+            }
+            stage("sink") { from(q); Stage { awaitCancellation() } }
+        }
+        assertFailsWith<IllegalStateException> { failing.run(registry) }
+        metrics.shutdown()
+        assertEquals(1L, outcomes("failed"))
+        assertEquals(1.0, counter("execution.cleanup.failures"))
+        assertEquals(1.0, counter("execution.cleanup.fatal"))
+        assertEquals(1.0, meters.get("strom.stage.failures").tag("stage", "resolve/fetch").counter().count())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `periodic sampling observes waiting reads and resets gauges after cancellation`() = runTest {
+        val metrics = StromMetrics(registry, meters, this)
+        val execution = dag("export") {
+            val queue = channel<Int>("requests", 0)
+            stage("source") { to(queue); Stage { awaitCancellation() } }
+            stage("sink", workers = 3) {
+                val input = from(queue)
+                Stage { for (item in input) Unit }
+            }
+        }.start(this, registry)
+        testScheduler.runCurrent()
+        val poll = launch { metrics.collectEvery(5.seconds) }
+        testScheduler.runCurrent()
+        assertEquals(3.0, gauge("channel.pending.receives"))
+        assertTrue(gauge("channel.receive.age.max") >= 0)
+        assertNull(meters.find("strom.channel.full").gauge())
+        execution.cancel()
+        assertFailsWith<CancellationException> { execution.await() }
+        testScheduler.advanceTimeBy(4999)
+        assertEquals(3.0, gauge("channel.pending.receives"))
+        testScheduler.advanceTimeBy(1)
+        testScheduler.runCurrent()
+        assertEquals(0.0, gauge("channel.pending.receives"))
+        assertEquals(1L, outcomes("cancelled"))
+        metrics.shutdown()
+        poll.join()
+    }
+
+    @Test
+    fun `overflow surfaces after accepted events drain without failing the DAG`() = runTest {
+        val scheduler = TestCoroutineScheduler()
+        val metrics = StromMetrics(registry, meters, CoroutineScope(StandardTestDispatcher(scheduler)), capacity = 1)
+        // The reader has a pending receive and room for one buffered completion.
+        repeat(4) { dag("export") {}.run(registry) }
+        scheduler.runCurrent()
+        assertEquals(2L, outcomes("completed"))
+        assertFailsWith<SubscriptionOverflowException> { metrics.collect() }
+        assertFailsWith<SubscriptionOverflowException> { metrics.shutdown() }
+    }
+
+    @Test
+    fun `simultaneous polling and completions never double count`() = runTest {
+        withContext(Dispatchers.Default) {
+            val metrics = StromMetrics(registry, meters, this)
+            val gate = CompletableDeferred<Unit>()
+            val runs = List(60) { pipeline(gate, 11).start(this, registry) }
+            metrics.collect()
+            gate.complete(Unit)
+            val poll = launch { repeat(20) { metrics.collect(); yield() } }
+            runs.forEach { it.await() }
+            poll.join()
+            metrics.shutdown(10.seconds)
+            assertEquals(60L, outcomes("completed"))
+            assertEquals(660.0, counter("channel.sent"))
+            assertEquals(660.0, counter("channel.received"))
+        }
+    }
+}

@@ -1,0 +1,74 @@
+# Strom metrics
+
+`strom-micrometer` reports concurrent executions to a Micrometer `MeterRegistry`.
+It depends on `strom-core` and Micrometer Core. Spring Boot applications can pass
+their injected registry, including one configured for Datadog. The application
+chooses the exporter and its publishing interval.
+
+## Attach once, before starting runs
+
+Use `implementation(project(":strom-micrometer"))` in this build. The example
+below assumes an application-owned, supervised `applicationScope` with a regular
+dispatcher, a `meterRegistry`, and a `pipeline` defined with `dag`.
+
+```kotlin
+import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.seconds
+import strom.ExecutionRegistry
+import strom.micrometer.StromMetrics
+
+val executions = ExecutionRegistry()
+val metrics = StromMetrics(executions, meterRegistry, applicationScope)
+val sampler = applicationScope.launch { metrics.collectEvery(15.seconds) }
+
+// Use the same registry for each request or batch.
+pipeline.run(executions)
+
+// At application shutdown, after the runs finish, before cancelling applicationScope:
+metrics.shutdown()
+sampler.join()
+```
+
+Alternatively call `metrics.collect()` from your scheduler. `collectEvery` samples
+immediately, then waits the specified interval between samples. Cancelling the
+sampler stops only live sampling. A separate coroutine in `applicationScope`
+consumes final snapshots, including runs that finish between samples. It never
+replays retained history. `await()` on a DAG guarantees enqueueing to a healthy
+subscription, not that Micrometer has processed the event yet.
+
+Use one collector per meter namespace. `close()` stops accepting events without
+waiting. `shutdown(timeout = 1.seconds)` also waits for the reader to drain.
+Stopping removes live gauges and leaves counters and timers in the registry.
+If the completion queue fills (`capacity = 1000` by default), accepted events
+drain and collection stops. `collect`, `collectEvery` and `shutdown` surface
+`SubscriptionOverflowException`. Treat the resulting gap as lost metrics.
+
+## Read the meters
+
+Every meter has a `dag` tag. Stage and channel meters also carry the respective
+`stage` or `channel` path relative to the root, such as `resolve/fetch`. Keep
+names stable across requests. UUIDs, worker numbers and exceptions stay in snapshots.
+
+| Meter | Meaning |
+| --- | --- |
+| `strom.execution.duration` | Timer by `outcome`: `completed`, `failed`, `cancelled`. Its count gives execution totals. A run cancelled before starting records zero duration. |
+| `strom.execution.cleanup.failures`, `strom.execution.cleanup.fatal` | Ordinary cleanup exceptions and runs with a fatal cleanup error, respectively. |
+| `strom.stage.failures` | Executions whose first recorded stage failure occurred here. |
+| `strom.stage.received`, `strom.stage.emitted` | Messages taken and sent by the stage. |
+| `strom.channel.sent`, `strom.channel.received` | Messages sent and taken on the channel. Use rates of these counters for throughput. |
+
+Counters add only the change since the last sample of each execution, including
+its final remainder. Gauges below describe the most recent live sample. They
+return to zero on the next sample without matching activity. Ages are seconds.
+
+| Gauge | Aggregation across executions |
+| --- | --- |
+| `strom.execution.running`, `strom.stage.instances`, `strom.stage.workers.active` | Counts of live runs, running stage instances and active worker invocations. |
+| `strom.execution.progress.age.max`, `strom.stage.worker.progress.age.max` | Longest time since a transfer, or since start if none. A waiting worker is still active. |
+| `strom.channel.depth`, `strom.channel.full`, `strom.channel.empty` | Total estimated depth and counts of full or empty live buffers. Rendezvous channels have no buffer. |
+| `strom.channel.pending.sends`, `strom.channel.pending.receives` | Total in-flight operations. |
+| `strom.channel.send.age.max`, `strom.channel.receive.age.max` | Age of the oldest pending operation in each direction. |
+
+A sustained full buffer with an aging send suggests backpressure. Inspect the
+individual execution snapshots to see which workers and channels belong to the
+same run. Aggregates alone cannot establish a deadlock.
