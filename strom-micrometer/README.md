@@ -1,9 +1,8 @@
 # Strom metrics
 
 `strom-micrometer` reports concurrent executions to a Micrometer `MeterRegistry`.
-It depends on `strom-core` and Micrometer Core. Spring Boot applications can pass
-their injected registry, including one configured for Datadog. The application
-chooses the exporter and its publishing interval.
+It depends on [strom-core](../strom-core/README.md) and Micrometer Core. The
+application chooses the exporter and its publishing interval.
 
 ## Attach once, before starting runs
 
