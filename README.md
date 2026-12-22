@@ -90,10 +90,11 @@ Caused by: java.lang.IllegalStateException: Unknown product 2
 Use `pipeline.start(scope)` if you need to inspect or cancel a running pipeline.
 The handle's `await()` returns the same kind of snapshot or throws the same exception.
 
-## 2. Example: More complex DAG with caching and batching
+## 2. Example: DAG with branching, merging and batching
 
-Cache hits go straight to `products`. Fetch up to three missing IDs per request,
-then process up to four products per batch regardless of where they came from.
+The `lookup` stage routes items down two paths that merge at the `products` channel.
+Cache hits go there directly. For misses, `fetch` retrieves up to three products
+per request. After the merge, `process` handles batches of up to four products.
 
 ```text
 lookup ── hits ──────────────────────────┐
