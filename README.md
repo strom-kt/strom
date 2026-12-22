@@ -22,23 +22,24 @@ over maximum per-item throughput.
 ## 1. Example: Simple DAG with 2 stages and 1 channel
 
 `read` sends three product IDs to `save`, which simulates a database write
-for each ID. Use `from` and `to` to wire the channel and `work` to define what each worker does.
+for each ID. Both stages share `idsChannel`. Each names its end `ids`: `to(idsChannel)`
+for sending and `from(idsChannel)` for receiving. `work` defines what each worker does.
 
 ```kotlin
 import kotlinx.coroutines.delay
 import strom.*
 
 val pipeline = dag("products") {
-    val ids = channel<Int>("ids", capacity = 2)
+    val idsChannel = channel<Int>("ids", capacity = 2)
 
     stage("read") {
-        val requests = to(ids)
-        work { for (id in 1..3) requests.send(id) }
+        val ids = to(idsChannel)
+        work { for (id in 1..3) ids.send(id) }
     }
     stage("save") {
-        val requests = from(ids)
+        val ids = from(idsChannel)
         work {
-            for (id in requests) {
+            for (id in ids) {
                 // if (id == 2) error("Unknown product $id")
                 delay(10) // Simulate a database write.
             }
@@ -110,31 +111,31 @@ fun catalog(
     fetch: suspend (List<Int>) -> List<String>,
     process: suspend (List<String>) -> Unit,
 ) = dag("catalog") {
-    val misses = channel<Int>("misses")
-    val requests = channel<List<Int>>("requests")
-    val products = channel<String>("products")
-    val batches = channel<List<String>>("batches")
+    val missesChannel = channel<Int>("misses")
+    val requestsChannel = channel<List<Int>>("requests")
+    val productsChannel = channel<String>("products")
+    val batchesChannel = channel<List<String>>("batches")
 
     stage("lookup") {
-        val hits = to(products)
-        val missing = to(misses)
+        val products = to(productsChannel)
+        val misses = to(missesChannel)
         work {
             for (id in 1..7) {
                 val name = cache[id]
-                if (name == null) missing.send(id) else hits.send(name)
+                if (name == null) misses.send(id) else products.send(name)
             }
         }
     }
-    stage("batch-misses") { Batch(from(misses), to(requests), size = 3) }
+    stage("batch-misses") { Batch(from(missesChannel), to(requestsChannel), size = 3) }
     stage("fetch", workers = 2) {
-        val pending = from(requests)
-        val names = to(products)
-        work { for (ids in pending) for (name in fetch(ids)) names.send(name) }
+        val requests = from(requestsChannel)
+        val products = to(productsChannel)
+        work { for (ids in requests) for (name in fetch(ids)) products.send(name) }
     }
-    stage("batch-products") { Batch(from(products), to(batches), size = 4) }
+    stage("batch-products") { Batch(from(productsChannel), to(batchesChannel), size = 4) }
     stage("process") {
-        val ready = from(batches)
-        work { for (batch in ready) process(batch) }
+        val batches = from(batchesChannel)
+        work { for (batch in batches) process(batch) }
     }
 }
 
@@ -176,7 +177,7 @@ Inject `productFetcher` into the pipeline builder and replace the `fetch` stage:
 
 ```kotlin
 stage("fetch", workers = 2) {
-    productFetcher.run(requests = from(requests), products = to(products))
+    productFetcher.run(requests = from(requestsChannel), products = to(productsChannel))
 }
 ```
 

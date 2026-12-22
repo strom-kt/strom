@@ -15,16 +15,16 @@ class Square(private val numbers: Input<Int>, private val squares: Output<Int>) 
 }
 
 val squares = dag("squares") {
-    val numbers = channel<Int>("numbers", capacity = 16)
-    val results = channel<Int>("results", capacity = 8)
+    val numbersChannel = channel<Int>("numbers", capacity = 16)
+    val resultsChannel = channel<Int>("results", capacity = 8)
     stage("generate") {
-        val sequence = to(numbers)
-        work { for (n in 1..100) sequence.send(n) }
+        val numbers = to(numbersChannel)
+        work { for (n in 1..100) numbers.send(n) }
     }
-    stage("square", workers = 4) { Square(numbers = from(numbers), squares = to(results)) }
+    stage("square", workers = 4) { Square(numbers = from(numbersChannel), squares = to(resultsChannel)) }
     stage("print") {
-        val values = from(results)
-        work { for (result in values) println(result) }
+        val results = from(resultsChannel)
+        work { for (result in results) println(result) }
     }
 }
 ```
@@ -72,9 +72,9 @@ The pipeline chooses the worker count and connects each parameter to a channel:
 ```kotlin
 stage("fetch", workers = 2) {
     productFetcher.run(
-        batches = from(batches),
-        products = to(products),
-        errors = to(errors),
+        batches = from(batchesChannel),
+        products = to(productsChannel),
+        errors = to(errorsChannel),
     )
 }
 ```
@@ -145,7 +145,7 @@ already taken it. The consumer owns the item once `next()` returns, including
 inside a `for` loop. Release it in `finally` or transfer it to another queue.
 
 ```kotlin
-val buffers = channel<Buffer>("buffers", capacity = 16, onUndelivered = pool::release)
+val buffersChannel = channel<Buffer>("buffers", capacity = 16, onUndelivered = pool::release)
 ```
 
 Strom calls `onUndelivered` for discarded items, including rejected sends,

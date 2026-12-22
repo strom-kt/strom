@@ -39,33 +39,41 @@ class Export(
     }
 
     private fun pipeline(workspace: Path) = dag("catalog") {
-        val lines = channel<Line>("lines", 8)
-        val requests = channel<Request>("requests", 8)
-        val products = channel<Product>("products", 8)
-        val errors = channel<String>("errors", 8)
-        val files = channel<Path>("files", 2)
+        val linesChannel = channel<Line>("lines", 8)
+        val requestsChannel = channel<Request>("requests", 8)
+        val productsChannel = channel<Product>("products", 8)
+        val errorsChannel = channel<String>("errors", 8)
+        val filesChannel = channel<Path>("files", 2)
 
-        stage("read") { readFiles(lines = to(lines)) }
-        stage("parse") { parse(lines = from(lines), requests = to(requests), errors = to(errors)) }
+        stage("read") { readFiles(lines = to(linesChannel)) }
+        stage("parse") {
+            parse(lines = from(linesChannel), requests = to(requestsChannel), errors = to(errorsChannel))
+        }
         dag("resolve") {
-            val misses = channel<Request>("misses", 4)
-            val batches = channel<List<Request>>("batches", 2)
-            stage("lookup") { lookup(requests = from(requests), hits = to(products), misses = to(misses)) }
-            stage("batch") { Batch(from(misses), to(batches), size = 4) }
+            val missesChannel = channel<Request>("misses", 4)
+            val batchesChannel = channel<List<Request>>("batches", 2)
+            stage("lookup") {
+                lookup(requests = from(requestsChannel), hits = to(productsChannel), misses = to(missesChannel))
+            }
+            stage("batch") { Batch(from(missesChannel), to(batchesChannel), size = 4) }
             stage("fetch", workers = fetchWorkers) {
                 productFetcher.run(
-                    batches = from(batches),
-                    products = to(products),
-                    errors = to(errors),
+                    batches = from(batchesChannel),
+                    products = to(productsChannel),
+                    errors = to(errorsChannel),
                 )
             }
         }
-        stage("partition") { partition(products = from(products), workspace = workspace, files = to(files)) }
-        stage("report") { report(errors = from(errors), workspace = workspace, files = to(files)) }
+        stage("partition") {
+            partition(products = from(productsChannel), workspace = workspace, files = to(filesChannel))
+        }
+        stage("report") {
+            report(errors = from(errorsChannel), workspace = workspace, files = to(filesChannel))
+        }
         stage("upload", workers = uploadWorkers) {
-            val ready = from(files)
+            val files = from(filesChannel)
             work {
-                for (file in ready) {
+                for (file in files) {
                     upload(file)
                     file.deleteExisting()
                 }
