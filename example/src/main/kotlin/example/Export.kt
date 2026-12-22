@@ -17,11 +17,13 @@ data class Product(val id: Int, val name: String)
 class Export(
     private val inputs: List<Path>,
     private val cache: Map<Int, String>,
-    private val fetch: suspend (List<Int>) -> Map<Int, String>,
+    fetch: suspend (List<Int>) -> Map<Int, String>,
     private val upload: suspend (Path) -> Unit,
     private val fetchWorkers: Int = 2,
     private val uploadWorkers: Int = 2,
 ) {
+    private val productFetcher = ProductFetcher(fetch)
+
     suspend fun run(directory: Path, onStart: (DagExecution) -> Unit = {}) {
         val workspace = createTempDirectory(directory, "staging-")
         val cleanup = AutoCloseable {
@@ -43,20 +45,26 @@ class Export(
         val errors = channel<String>("errors", 8)
         val files = channel<Path>("files", 2)
 
-        stage("read") { readFiles(to(lines)) }
-        stage("parse") { parse(from(lines), to(requests), to(errors)) }
+        stage("read") { readFiles(lines = to(lines)) }
+        stage("parse") { parse(lines = from(lines), requests = to(requests), errors = to(errors)) }
         dag("resolve") {
             val misses = channel<Request>("misses", 4)
             val batches = channel<List<Request>>("batches", 2)
-            stage("lookup") { lookup(from(requests), to(products), to(misses)) }
+            stage("lookup") { lookup(requests = from(requests), hits = to(products), misses = to(misses)) }
             stage("batch") { Batch(from(misses), to(batches), size = 4) }
-            stage("fetch", workers = fetchWorkers) { resolve(from(batches), to(products), to(errors)) }
+            stage("fetch", workers = fetchWorkers) {
+                productFetcher.run(
+                    batches = from(batches),
+                    products = to(products),
+                    errors = to(errors),
+                )
+            }
         }
-        stage("partition") { partition(from(products), workspace, to(files)) }
-        stage("report") { report(from(errors), workspace, to(files)) }
+        stage("partition") { partition(products = from(products), workspace = workspace, files = to(files)) }
+        stage("report") { report(errors = from(errors), workspace = workspace, files = to(files)) }
         stage("upload", workers = uploadWorkers) {
             val ready = from(files)
-            Stage {
+            run {
                 for (file in ready) {
                     upload(file)
                     file.deleteExisting()
@@ -65,12 +73,12 @@ class Export(
         }
     }
 
-    private fun readFiles(output: Output<Line>) = Stage {
+    private fun readFiles(lines: Output<Line>) = Stage {
         for (file in inputs) file.bufferedReader().use { reader ->
             var number = 0
             while (true) {
                 val text = reader.readLine() ?: break
-                output.send(Line("${file.name}:${++number}", text))
+                lines.send(Line("${file.name}:${++number}", text))
             }
         }
     }
@@ -83,21 +91,10 @@ class Export(
         }
     }
 
-    private fun lookup(input: Input<Request>, hits: Output<Product>, misses: Output<Request>) = Stage {
-        for (request in input) {
+    private fun lookup(requests: Input<Request>, hits: Output<Product>, misses: Output<Request>) = Stage {
+        for (request in requests) {
             val name = cache[request.id]
             if (name == null) misses.send(request) else hits.send(Product(request.id, name))
-        }
-    }
-
-    private fun resolve(batches: Input<List<Request>>, products: Output<Product>, errors: Output<String>) = Stage {
-        for (batch in batches) {
-            val names = fetch(batch.map { it.id })
-            for (request in batch) {
-                val name = names[request.id]
-                if (name == null) errors.send("${request.source} fetch: unknown ID ${request.id}")
-                else products.send(Product(request.id, name))
-            }
         }
     }
 
@@ -123,5 +120,22 @@ class Export(
             for (error in errors) writer.appendLine(error)
         }
         files.send(file)
+    }
+}
+
+class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>) {
+    fun run(
+        batches: Input<List<Request>>,
+        products: Output<Product>,
+        errors: Output<String>,
+    ) = Stage {
+        for (batch in batches) {
+            val names = fetch(batch.map { it.id })
+            for (request in batch) {
+                val name = names[request.id]
+                if (name == null) errors.send("${request.source} fetch: unknown ID ${request.id}")
+                else products.send(Product(request.id, name))
+            }
+        }
     }
 }

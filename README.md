@@ -50,9 +50,9 @@ same pipeline with controlled delays, a blocked uploader and a storage failure.
 ```kotlin
 import strom.*
 
-class Square(private val input: Input<Int>, private val output: Output<Int>) : Stage {
+class Square(private val numbers: Input<Int>, private val squares: Output<Int>) : Stage {
     override suspend fun run() {
-        for (n in input) output.send(n * n)
+        for (n in numbers) squares.send(n * n)
     }
 }
 
@@ -60,22 +60,72 @@ val squares = dag("squares") {
     val numbers = channel<Int>("numbers", capacity = 16)
     val results = channel<Int>("results", capacity = 8)
     stage("generate") {
-        val output = to(numbers)
-        Stage { for (n in 1..100) output.send(n) }
+        val sequence = to(numbers)
+        run { for (n in 1..100) sequence.send(n) }
     }
-    stage("square", workers = 4) { Square(from(numbers), to(results)) }
+    stage("square", workers = 4) { Square(numbers = from(numbers), squares = to(results)) }
     stage("print") {
-        val input = from(results)
-        Stage { for (result in input) println(result) }
+        val values = from(results)
+        run { for (result in values) println(result) }
     }
 }
 ```
 
+`stage` registers a named step and returns `Unit`. Each start calls its block
+once to wire ports with `from` and `to`. The block returns a `Stage`, either
+through inline `run { … }` or a class like `Square`. After graph validation,
+each worker calls `run()` on that same instance. Keep worker-local state inside
+the worker body and synchronize access to shared mutable state. Output order can change.
+
+Inside `stage`, unqualified `run { … }` builds a stage, even inside the worker
+block. Use `kotlin.run { … }` if you want Kotlin's immediate scope function.
+
 Call `squares.run()` to wait for completion, or `val run = squares.start(scope)` to
 inspect `run.snapshot()`, request cancellation with `run.cancel()` and wait with
-`run.await()`. Each start rebuilds the graph. The factory runs once per stage;
-all its workers call `run()` on the same stage, so keep worker state local or
-synchronize it. Output order can change.
+`run.await()`.
+
+## Reuse a component across executions
+
+The [catalog export](example/src/main/kotlin/example/Export.kt) uses a `ProductFetcher`
+with a long-lived fetch client. Its `run` method takes the current execution's
+channels as named, typed parameters. One batch can produce both products and errors.
+
+```kotlin
+class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>) {
+    fun run(
+        batches: Input<List<Request>>,
+        products: Output<Product>,
+        errors: Output<String>,
+    ) = Stage {
+        for (batch in batches) {
+            val names = fetch(batch.map { it.id })
+            for (request in batch) {
+                val name = names[request.id]
+                if (name == null) errors.send("${request.source} fetch: unknown ID ${request.id}")
+                else products.send(Product(request.id, name))
+            }
+        }
+    }
+}
+```
+
+The pipeline chooses the worker count and connects each parameter to a channel:
+
+```kotlin
+stage("fetch", workers = 2) {
+    productFetcher.run(
+        batches = from(batches),
+        products = to(products),
+        errors = to(errors),
+    )
+}
+```
+
+`productFetcher.run(...)` creates a fresh `Stage` during wiring. The two workers
+start fetching only when Strom calls `Stage.run()`. The component method name
+is a convention. You can reuse the component as a Spring singleton if its
+dependencies support concurrent calls. Keep execution-specific channels in
+the returned `Stage`, never in singleton fields.
 
 ## What does Strom own?
 
@@ -91,8 +141,8 @@ execution with its own queues and snapshot:
 
 ```kotlin
 stage("process") {
-    val inner = strom.dag("inner") { stage("save") { Stage { save() } } }
-    Stage { inner.run() }
+    val inner = strom.dag("inner") { stage("save") { run { save() } } }
+    run { inner.run() }
 }
 ```
 

@@ -121,6 +121,9 @@ public class StageBuilder internal constructor(
     private val node: Node,
     private val channels: List<Connection<*>>,
 ) {
+    /** Returns a stage whose block runs once per worker after graph validation. */
+    public fun run(block: suspend () -> Unit): Stage = Stage { block() }
+
     public fun <T> from(channel: Connection<T>): Input<T> {
         checkPort(channel)
         channel.consumers.add(node)

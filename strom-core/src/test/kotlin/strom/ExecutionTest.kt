@@ -33,7 +33,7 @@ class ExecutionTest {
             val ready = CompletableDeferred<Unit>()
             dag("resolve") {
                 stage("fetch", workers = 2) {
-                    Stage {
+                    run {
                         val name = currentCoroutineContext()[CoroutineName]!!.name
                         names.add(name)
                         if (name.endsWith("/worker-2")) {
@@ -317,9 +317,9 @@ class ExecutionTest {
         val outer = dag("outer") {
             stage("process") {
                 val inner = strom.dag("inner") {
-                    stage("save") { Stage { values.add(42) } }
+                    stage("save") { run { values.add(42) } }
                 }
-                Stage { inner.run() }
+                run { inner.run() }
             }
         }.start(this)
         outer.await()
