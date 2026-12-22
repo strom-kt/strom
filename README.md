@@ -34,13 +34,19 @@ val pipeline = dag("products") {
 
     stage("read") {
         val ids = to(idsChannel)
-        work { for (id in 1..3) ids.send(id) }
+        work {
+            for (id in 1..3) {
+                ids.send(id)
+            }
+        }
     }
     stage("save") {
         val ids = from(idsChannel)
         work {
             for (id in ids) {
-                // if (id == 2) error("Unknown product $id")
+                // if (id == 2) {
+                //     error("Unknown product $id")
+                // }
                 delay(10) // Simulate a database write.
             }
         }
@@ -66,7 +72,7 @@ Channels
   ids  CLOSED  capacity=2  sent=3  received=3
 ```
 
-**Failed run.** Uncomment the `error` line. `save` receives ID 2 but fails
+**Failed run.** Uncomment the `if` block. `save` receives ID 2 but fails
 before writing it. `run()` throws `DagExecutionException`. Its message includes
 the final snapshot, so logging the exception shows where the run failed.
 
@@ -122,28 +128,52 @@ fun catalog(
         work {
             for (id in 1..7) {
                 val name = cache[id]
-                if (name == null) misses.send(id) else products.send(name)
+                if (name == null) {
+                    misses.send(id)
+                } else {
+                    products.send(name)
+                }
             }
         }
     }
-    stage("batch-misses") { Batch(from(missesChannel), to(requestsChannel), size = 3) }
+    stage("batch-misses") {
+        Batch(from(missesChannel), to(requestsChannel), size = 3)
+    }
     stage("fetch", workers = 2) {
         val requests = from(requestsChannel)
         val products = to(productsChannel)
-        work { for (ids in requests) for (name in fetch(ids)) products.send(name) }
+        work {
+            for (ids in requests) {
+                for (name in fetch(ids)) {
+                    products.send(name)
+                }
+            }
+        }
     }
-    stage("batch-products") { Batch(from(productsChannel), to(batchesChannel), size = 4) }
+    stage("batch-products") {
+        Batch(from(productsChannel), to(batchesChannel), size = 4)
+    }
     stage("process") {
         val batches = from(batchesChannel)
-        work { for (batch in batches) process(batch) }
+        work {
+            for (batch in batches) {
+                process(batch)
+            }
+        }
     }
 }
 
 suspend fun main() {
     catalog(
         cache = mapOf(1 to "Apple", 4 to "Pear"),
-        fetch = { ids -> ids.map { "Product $it" } },
-        process = { batch -> println(batch) },
+        fetch = { ids ->
+            ids.map {
+                "Product $it"
+            }
+        },
+        process = { batch ->
+            println(batch)
+        },
     ).run()
 }
 ```
@@ -167,7 +197,9 @@ import strom.*
 class ProductFetcher(private val client: ProductClient) {
     fun run(requests: Input<List<Int>>, products: Output<String>) = Stage {
         for (ids in requests) {
-            for (name in client.fetch(ids)) products.send(name)
+            for (name in client.fetch(ids)) {
+                products.send(name)
+            }
         }
     }
 }
@@ -200,10 +232,16 @@ import strom.micrometer.StromMetrics
 suspend fun monitor(pipeline: Dag, meters: MeterRegistry) = supervisorScope {
     val executions = ExecutionRegistry()
     val metrics = StromMetrics(executions, meters, this)
-    val sampler = launch { metrics.collectEvery(15.seconds) }
+    val sampler = launch {
+        metrics.collectEvery(15.seconds)
+    }
     try {
         coroutineScope {
-            repeat(2) { launch { pipeline.run(executions) } }
+            repeat(2) {
+                launch {
+                    pipeline.run(executions)
+                }
+            }
         }
     } finally {
         metrics.shutdown()

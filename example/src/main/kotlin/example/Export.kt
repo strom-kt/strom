@@ -27,7 +27,9 @@ class Export(
     suspend fun run(directory: Path, onStart: (DagExecution) -> Unit = {}) {
         val workspace = createTempDirectory(directory, "staging-")
         val cleanup = AutoCloseable {
-            check(workspace.toFile().deleteRecursively()) { "Could not remove staging directory $workspace" }
+            check(workspace.toFile().deleteRecursively()) {
+                "Could not remove staging directory $workspace"
+            }
         }
         cleanup.use {
             coroutineScope {
@@ -45,7 +47,9 @@ class Export(
         val errorsChannel = channel<String>("errors", 8)
         val filesChannel = channel<Path>("files", 2)
 
-        stage("read") { readFiles(lines = to(linesChannel)) }
+        stage("read") {
+            readFiles(lines = to(linesChannel))
+        }
         stage("parse") {
             parse(lines = from(linesChannel), requests = to(requestsChannel), errors = to(errorsChannel))
         }
@@ -55,7 +59,9 @@ class Export(
             stage("lookup") {
                 lookup(requests = from(requestsChannel), hits = to(productsChannel), misses = to(missesChannel))
             }
-            stage("batch") { Batch(from(missesChannel), to(batchesChannel), size = 4) }
+            stage("batch") {
+                Batch(from(missesChannel), to(batchesChannel), size = 4)
+            }
             stage("fetch", workers = fetchWorkers) {
                 productFetcher.run(
                     batches = from(batchesChannel),
@@ -82,11 +88,13 @@ class Export(
     }
 
     private fun readFiles(lines: Output<Line>) = Stage {
-        for (file in inputs) file.bufferedReader().use { reader ->
-            var number = 0
-            while (true) {
-                val text = reader.readLine() ?: break
-                lines.send(Line("${file.name}:${++number}", text))
+        for (file in inputs) {
+            file.bufferedReader().use { reader ->
+                var number = 0
+                while (true) {
+                    val text = reader.readLine() ?: break
+                    lines.send(Line("${file.name}:${++number}", text))
+                }
             }
         }
     }
@@ -94,15 +102,22 @@ class Export(
     private fun parse(lines: Input<Line>, requests: Output<Request>, errors: Output<String>) = Stage {
         for (line in lines) {
             val id = line.text.toIntOrNull()
-            if (id == null || id <= 0) errors.send("${line.source} parse: invalid ID ${line.text}")
-            else requests.send(Request(line.source, id))
+            if (id == null || id <= 0) {
+                errors.send("${line.source} parse: invalid ID ${line.text}")
+            } else {
+                requests.send(Request(line.source, id))
+            }
         }
     }
 
     private fun lookup(requests: Input<Request>, hits: Output<Product>, misses: Output<Request>) = Stage {
         for (request in requests) {
             val name = cache[request.id]
-            if (name == null) misses.send(request) else hits.send(Product(request.id, name))
+            if (name == null) {
+                misses.send(request)
+            } else {
+                hits.send(Product(request.id, name))
+            }
         }
     }
 
@@ -117,15 +132,21 @@ class Export(
         }
         for (product in products) {
             rows.add("${product.id}\t${product.name}")
-            if (rows.size == 5) flush()
+            if (rows.size == 5) {
+                flush()
+            }
         }
-        if (rows.isNotEmpty()) flush()
+        if (rows.isNotEmpty()) {
+            flush()
+        }
     }
 
     private fun report(errors: Input<String>, workspace: Path, files: Output<Path>) = Stage {
         val file = workspace.resolve("errors.log")
         file.bufferedWriter().use { writer ->
-            for (error in errors) writer.appendLine(error)
+            for (error in errors) {
+                writer.appendLine(error)
+            }
         }
         files.send(file)
     }
@@ -138,11 +159,14 @@ class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>)
         errors: Output<String>,
     ) = Stage {
         for (batch in batches) {
-            val names = fetch(batch.map { it.id })
+            val names = fetch(batch.map(Request::id))
             for (request in batch) {
                 val name = names[request.id]
-                if (name == null) errors.send("${request.source} fetch: unknown ID ${request.id}")
-                else products.send(Product(request.id, name))
+                if (name == null) {
+                    errors.send("${request.source} fetch: unknown ID ${request.id}")
+                } else {
+                    products.send(Product(request.id, name))
+                }
             }
         }
     }

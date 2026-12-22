@@ -18,7 +18,9 @@ import strom.micrometer.StromMetrics
 
 val executions = ExecutionRegistry()
 val metrics = StromMetrics(executions, meterRegistry, applicationScope)
-val sampler = applicationScope.launch { metrics.collectEvery(15.seconds) }
+val sampler = applicationScope.launch {
+    metrics.collectEvery(15.seconds)
+}
 
 // Use the same registry for each request or batch.
 pipeline.run(executions)

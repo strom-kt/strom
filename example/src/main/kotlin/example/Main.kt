@@ -10,17 +10,28 @@ import java.net.InetSocketAddress
 import kotlin.io.path.*
 
 fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
-    require(args.size <= 2) { "Usage: export [fetchWorkers] [uploadWorkers]" }
+    require(args.size <= 2) {
+        "Usage: export [fetchWorkers] [uploadWorkers]"
+    }
     val directory = createTempDirectory(Path("build").createDirectories(), "catalog-")
     val uploads = directory.resolve("uploads").createDirectory()
     val inputs = (1..160).chunked(80).mapIndexed { index, ids ->
-        directory.resolve("input-$index.txt").apply { writeLines(ids.map(Int::toString) + "invalid") }
+        directory.resolve("input-$index.txt").apply {
+            writeLines(ids.map(Int::toString) + "invalid")
+        }
     }
     val export = Export(
-        inputs, cache = (2..160 step 2).associateWith { "Product $it" },
+        inputs,
+        cache = (2..160 step 2).associateWith {
+            "Product $it"
+        },
         fetch = { ids ->
             delay(800)
-            ids.filter { it % 13 != 0 }.associateWith { "Product $it" }
+            ids.filter {
+                it % 13 != 0
+            }.associateWith {
+                "Product $it"
+            }
         },
         upload = { file ->
             delay(1000)
@@ -62,7 +73,9 @@ class Monitor(private val run: DagExecution) : AutoCloseable {
     private fun snapshotText() = buildString {
         val snapshot = run.snapshot()
         appendLine("Execution ${snapshot.id} started ${snapshot.root.startedAt} capturedAt=${snapshot.capturedAt}")
-        snapshot.firstFailure?.let { appendLine("Failure: ${it.path} ${it.exceptionType}: ${it.message}") }
+        snapshot.firstFailure?.let {
+            appendLine("Failure: ${it.path} ${it.exceptionType}: ${it.message}")
+        }
         snapshot.cleanupFailures.first?.let {
             appendLine("Cleanup failures: ${snapshot.cleanupFailures.count}, first: ${it.channelPath} ${it.exceptionType}: ${it.message}")
         }

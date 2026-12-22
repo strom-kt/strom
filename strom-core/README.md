@@ -10,7 +10,9 @@ import strom.*
 
 class Square(private val numbers: Input<Int>, private val squares: Output<Int>) : Stage {
     override suspend fun run() {
-        for (n in numbers) squares.send(n * n)
+        for (n in numbers) {
+            squares.send(n * n)
+        }
     }
 }
 
@@ -19,12 +21,22 @@ val squares = dag("squares") {
     val resultsChannel = channel<Int>("results", capacity = 8)
     stage("generate") {
         val numbers = to(numbersChannel)
-        work { for (n in 1..100) numbers.send(n) }
+        work {
+            for (n in 1..100) {
+                numbers.send(n)
+            }
+        }
     }
-    stage("square", workers = 4) { Square(numbers = from(numbersChannel), squares = to(resultsChannel)) }
+    stage("square", workers = 4) {
+        Square(numbers = from(numbersChannel), squares = to(resultsChannel))
+    }
     stage("print") {
         val results = from(resultsChannel)
-        work { for (result in results) println(result) }
+        work {
+            for (result in results) {
+                println(result)
+            }
+        }
     }
 }
 ```
@@ -56,11 +68,14 @@ class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>)
         errors: Output<String>,
     ) = Stage {
         for (batch in batches) {
-            val names = fetch(batch.map { it.id })
+            val names = fetch(batch.map(Request::id))
             for (request in batch) {
                 val name = names[request.id]
-                if (name == null) errors.send("${request.source} fetch: unknown ID ${request.id}")
-                else products.send(Product(request.id, name))
+                if (name == null) {
+                    errors.send("${request.source} fetch: unknown ID ${request.id}")
+                } else {
+                    products.send(Product(request.id, name))
+                }
             }
         }
     }
@@ -98,8 +113,16 @@ execution with its own queues and snapshot:
 
 ```kotlin
 stage("process") {
-    val inner = strom.dag("inner") { stage("save") { work { save() } } }
-    work { inner.run() }
+    val inner = strom.dag("inner") {
+        stage("save") {
+            work {
+                save()
+            }
+        }
+    }
+    work {
+        inner.run()
+    }
 }
 ```
 
@@ -280,8 +303,12 @@ val alerts = registry.subscribe("alerts", capacity = 100)
 val reader = applicationScope.launch {
     try {
         for (snapshot in alerts) {
-            snapshot.firstFailure?.let { println("${snapshot.id} failed at ${it.path}: ${it.message}") }
-            snapshot.cleanupFailures.fatal?.let { println("${snapshot.id} cleanup failed at ${it.channelPath}: ${it.message}") }
+            snapshot.firstFailure?.let {
+                println("${snapshot.id} failed at ${it.path}: ${it.message}")
+            }
+            snapshot.cleanupFailures.fatal?.let {
+                println("${snapshot.id} cleanup failed at ${it.channelPath}: ${it.message}")
+            }
         }
     } catch (failure: SubscriptionOverflowException) {
         println(failure.message)
