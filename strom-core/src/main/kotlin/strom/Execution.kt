@@ -29,7 +29,12 @@ public class DagExecution internal constructor(
     public val id: UUID = report.id
     internal val finalSnapshot: ExecutionSnapshot by lazy { snapshot() }
 
-    /** Returns the final snapshot or throws [DagExecutionException] for a failed run. */
+    /**
+     * Returns the final snapshot on success. If the execution fails and cancels the caller,
+     * this wait can throw [CancellationException] before it reports [DagExecutionException].
+     * Catch the failure outside the owning `coroutineScope`, or start the execution in a
+     * `supervisorScope` to handle it here. Prefer [Dag.run] when no live handle is needed.
+     */
     public suspend fun await(): ExecutionSnapshot {
         notified?.await()
         return job.await()

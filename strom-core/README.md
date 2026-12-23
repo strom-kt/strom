@@ -124,29 +124,43 @@ Both examples use `kotlinx.coroutines.Dispatchers` and `kotlinx.coroutines.withC
 
 ### Inspect or cancel a running execution
 
+If you only need the final snapshot, **prefer `squares.run()`** and catch
+`DagExecutionException` around that call. Use `squares.run(registry)` the
+same way when you want to monitor the run.
+
 `squares.start(scope)` returns a handle. The supplied `CoroutineScope` owns
 the execution. Cancelling the scope cancels all its children, while
 `execution.cancel()` cancels just that execution.
 
+When you need a handle, **catch the failure outside the owning `coroutineScope`**:
+
 ```kotlin
 import kotlinx.coroutines.coroutineScope
+import strom.DagExecutionException
 import strom.format
 
-coroutineScope {
-    val execution = squares.start(this)
-    println(execution.snapshot().format())
-    execution.await()
+try {
+    coroutineScope {
+        val execution = squares.start(this)
+        println(execution.snapshot().format())
+        execution.await()
+    }
+} catch (failure: DagExecutionException) {
+    println(failure.snapshot.format())
+    throw failure
 }
 ```
 
-`await()` returns the final snapshot or throws `DagExecutionException` on
-execution failure, just like `run()`.
+`await()` returns the final snapshot on success. It is also cancellable. A
+failed child can cancel the coroutine waiting inside the same scope before
+`await()` resumes. In that case, `await()` throws `CancellationException`,
+but the enclosing `coroutineScope` propagates the original `DagExecutionException`.
+The same catch placement works with `squares.start(this, registry)`.
 
 ### Run independent executions
 
-In a regular scope, one failed execution can cancel its siblings before you
-catch the failure from `await()`. Use `supervisorScope` to let the other
-execution continue:
+Use `supervisorScope` to handle failures directly around `await()` without
+cancelling the caller or sibling executions:
 
 ```kotlin
 import kotlinx.coroutines.supervisorScope
@@ -567,7 +581,8 @@ suppression if attaching an error would create a cycle.
 
 ## Which worker failed?
 
-When an execution fails, `run()` and `await()` throw `DagExecutionException`.
+For an ordinary execution failure, catch `DagExecutionException` around `run()`
+or the [scope that owns the execution](#inspect-or-cancel-a-running-execution).
 Its `snapshot` captures the graph after cleanup, its message is `snapshot.format()`,
 and its `cause` preserves the original exception. A timeout in an active worker
 has a `StageExecutionException` as the cause, with the timeout underneath it.
