@@ -283,7 +283,7 @@ internal class Node(
     val received = AtomicLong()
     val emitted = AtomicLong()
     val lastProgressAt = AtomicReference<Instant?>()
-    private val invocations = List(workers) { Worker(path, cleanupPath, it + 1) }
+    private val invocations = List(workers) { Worker(this, it + 1) }
     @Volatile private var status = Status.PENDING
     @Volatile private var startedAt: Instant? = null
     @Volatile private var finishedAt: Instant? = null

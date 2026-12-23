@@ -30,7 +30,9 @@ public class Dag internal constructor(public val name: String, private val build
             }
         }
 
-        val job = scope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
+        // A separate run inherits the caller's job and dispatcher, but not its worker's ports.
+        val executionScope = CoroutineScope(scope.coroutineContext.minusKey(Worker))
+        val job = executionScope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
             started = true
             val boundary = try {
                 report.execute(root)

@@ -10,10 +10,113 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WorkerSnapshotTest {
+    @Test
+    fun `stage initialization cannot receive even when a worker starts the execution`() = runTest {
+        val inner = dag("import") {
+            val rows = channel<Int>("rows")
+            stage("read") { Generate(1..1, to(rows)) }
+            stage("process") {
+                val input = from(rows)
+                Stage {
+                    for (row in input) Unit
+                    work {}
+                }
+            }
+        }
+        val outer = dag("export") {
+            stage("process") {
+                work {
+                    val failure = assertFailsWith<DagExecutionException> { inner.run() }
+                    assertIs<IllegalStateException>(failure.cause)
+                    assertEquals("import/process", failure.snapshot.firstFailure?.path)
+                    assertEquals(0L, failure.snapshot.channel("rows").received)
+                }
+            }
+        }.run()
+        val worker = outer.root.child("process").workerSnapshots.single()
+        assertEquals(0L, worker.received)
+        assertNull(worker.lastProgressAt)
+    }
+
+    @Test
+    fun `a separate run cannot borrow the calling worker's output even with identical stage paths`() = runTest {
+        val taken = mutableListOf<Int>()
+        dag("export") {
+            val items = channel<Int>("items")
+            stage("read") {
+                val output = to(items)
+                val inner = strom.dag("export") {
+                    stage("read") {
+                        Stage {
+                            assertFailsWith<IllegalStateException> { output.send(1) }
+                            work { assertFailsWith<IllegalStateException> { output.send(2) } }
+                        }
+                    }
+                }
+                work {
+                    inner.run()
+                    output.send(3)
+                }
+            }
+            stage("save") { Collect(from(items), taken) }
+        }.run()
+        assertEquals(listOf(3), taken)
+    }
+
+    @Test
+    fun `stage initialization cannot send before workers start`() = runTest {
+        val failure = assertFailsWith<DagExecutionException> {
+            dag("export") {
+                val items = channel<Int>("items")
+                stage("read") {
+                    val output = to(items)
+                    Stage {
+                        output.send(1)
+                        work {}
+                    }
+                }
+                stage("save") { Collect(from(items), mutableListOf()) }
+            }.run()
+        }
+        assertIs<IllegalStateException>(failure.cause)
+        assertEquals("export/read", failure.snapshot.firstFailure?.path)
+        assertEquals(0L, failure.snapshot.channel("items").outstanding)
+    }
+
+    @Test
+    fun `worker cleanup cannot send or take a reserved item`() = runTest {
+        val discarded = mutableListOf<Int>()
+        val failure = assertFailsWith<DagExecutionException> {
+            dag("export") {
+                val items = channel<Int>("items") { discarded.add(it) }
+                stage("read") {
+                    val output = to(items)
+                    work {
+                        onCleanup { output.send(2) }
+                        output.send(1)
+                    }
+                }
+                stage("save") {
+                    val input = from(items)
+                    work {
+                        val iterator = input.iterator()
+                        check(iterator.hasNext())
+                        onCleanup { iterator.next() }
+                    }
+                }
+            }.run()
+        }
+        assertIs<AbandonedQueueException>(failure.cause)
+        assertEquals(listOf(1), discarded)
+        assertEquals(2L, failure.snapshot.cleanupFailures.count)
+    }
+
     @Test
     fun `sequential merge exposes both ends of a deadlock until cancellation`() = runTest {
         val execution = dag("cache") {

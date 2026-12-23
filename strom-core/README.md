@@ -77,6 +77,12 @@ returns an `Input<Int>` and `to(numbersChannel)` returns an `Output<Int>`. The q
 64 items by default. With `capacity = 0`, each send waits for a receiver
 instead of buffering an item (a rendezvous).
 
+**Wire ports in `stage`, initialize shared resources in `Stage`, and send or
+receive only in `work`.** Helpers and child coroutines running under that worker
+can use its ports. Strom checks port access at runtime and rejects sends and
+receives during initialization, cleanup or another stage's work. Keep each
+iterator local to the worker that reads it.
+
 ## How does Strom handle coroutine scopes?
 
 `squares.run()` creates a child scope with Kotlin's `coroutineScope` and waits
@@ -324,10 +330,10 @@ success, failure and cancellation. `onCleanup`, `Batch.onDiscard` and
 `onUndelivered` can suspend. Strom runs them under `NonCancellable` and waits
 for them before publishing the final snapshot.
 
-Keep cleanup self-contained. Release resources or write a log entry. Don't
-launch concurrent work, start another pipeline, use pipeline channels or wait
-for another stage. Strom doesn't enforce these restrictions. A callback that
-never returns can prevent the run from finishing.
+Keep cleanup self-contained. Release resources or write a log entry. Strom
+rejects pipeline channel operations during cleanup. You're responsible for
+avoiding concurrent work, starting new pipelines or waiting for other stages
+in cleanup. A callback that never returns can prevent the run from finishing.
 
 You control how long cleanup takes. Use `withTimeout` for suspending operations
 and `withContext(Dispatchers.IO)` for blocking calls such as deleting a temporary
@@ -433,7 +439,8 @@ the stage, for example with `withTimeoutOrNull` and a fallback.
 
 ## Who releases a resource?
 
-Calling `send(item)` transfers ownership to Strom, even if the call throws.
+Calling `send(item)` from the port's worker transfers ownership to Strom, even
+if delivery fails. Strom rejects calls outside that worker before taking ownership.
 The producer must not release the item in a catch block: a consumer may have
 already taken it. The consumer owns the item once `next()` returns, including
 inside a `for` loop. Release it in `finally` or transfer it to another queue.

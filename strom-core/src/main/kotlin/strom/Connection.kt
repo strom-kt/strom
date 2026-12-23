@@ -79,15 +79,22 @@ public class Connection<T> internal constructor(
         discarded?.close()
     }
 
+    private fun requireWorker(worker: Worker?, node: Node): Worker {
+        check(worker != null && worker.canUsePortsOf(node)) {
+            "Channel $path can only be used inside work { ... } of stage ${node.path}"
+        }
+        return worker
+    }
+
     internal fun output(node: Node) = Output<T> { value ->
+        val worker = requireWorker(currentCoroutineContext()[Worker], node)
         // Register before checking consumers so a racing last exit cannot miss a blocked send.
         outstanding.incrementAndGet()
         if (finishedConsumers.get() == consumers.size) {
             discard(value)
             throw AbandonedQueueException(path, "Send to $path after all consumers returned")
         }
-        val worker = currentCoroutineContext()[Worker]
-        val pending = worker?.begin(Operation.SEND, path)
+        val pending = worker.begin(Operation.SEND, path)
         pendingSends.incrementAndGet()
         var sentAt: Instant? = null
         try {
@@ -98,7 +105,7 @@ public class Connection<T> internal constructor(
             lastSentAt.advanceTo(sentAt)
             node.lastProgressAt.advanceTo(sentAt)
         } finally {
-            if (pending != null) worker.end(pending, sentAt)
+            worker.end(pending, sentAt)
             pendingSends.decrementAndGet()
         }
     }
@@ -110,9 +117,9 @@ public class Connection<T> internal constructor(
             private var owner: Worker? = null
 
             override suspend fun hasNext(): Boolean {
+                val worker = requireWorker(currentCoroutineContext()[Worker], node)
                 if (iterator in reservations) return true
-                val worker = currentCoroutineContext()[Worker]
-                val pending = worker?.begin(Operation.RECEIVE, path)
+                val pending = worker.begin(Operation.RECEIVE, path)
                 pendingReceives.incrementAndGet()
                 try {
                     if (!iterator.hasNext()) return false
@@ -120,12 +127,15 @@ public class Connection<T> internal constructor(
                     reservations.add(iterator)
                     return true
                 } finally {
-                    if (pending != null) worker.end(pending)
+                    worker.end(pending)
                     pendingReceives.decrementAndGet()
                 }
             }
 
-            override fun next(): T = iterator.next().also {
+            override fun next(): T {
+                val worker = checkNotNull(owner) { "Call hasNext() before next() on $path" }
+                requireWorker(worker, node)
+                val value = iterator.next()
                 reservations.remove(iterator)
                 outstanding.decrementAndGet()
                 received.incrementAndGet()
@@ -133,8 +143,9 @@ public class Connection<T> internal constructor(
                 val now = Instant.now()
                 lastReceivedAt.advanceTo(now)
                 node.lastProgressAt.advanceTo(now)
-                owner?.received(now)
+                worker.received(now)
                 owner = null
+                return value
             }
         }
     }
