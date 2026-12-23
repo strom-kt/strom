@@ -1,12 +1,16 @@
 package strom
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -15,6 +19,115 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OwnershipTest {
+    @Test
+    fun `cancelling during a release preserves in-flight and queued items across dispatchers`() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val released = ConcurrentLinkedQueue<Int>()
+        val run = dag("export") {
+            val items = channel<Int>("items", capacity = 0, cleanupWorkers = 3) { item ->
+                withContext(Dispatchers.IO) {
+                    started.complete(Unit)
+                    resume.await()
+                    released.add(item)
+                }
+            }
+            stage("produce") {
+                val output = to(items)
+                work {
+                    for (item in 1..30) withTimeoutOrNull(1) { output.send(item) }
+                }
+            }
+            stage("wait") { from(items); work { awaitCancellation() } }
+        }.start(this)
+        testScheduler.advanceUntilIdle()
+        started.await()
+        run.cancel()
+        resume.complete(Unit)
+        assertFailsWith<CancellationException> { run.await() }
+        assertEquals((1..30).toList(), released.sorted())
+        assertEquals(CleanupFailures(), run.snapshot().cleanupFailures)
+    }
+
+    @Test
+    fun `a full channel suspends sends and cancellation drains with bounded concurrency before DAG cleanup`() = runTest {
+        val released = mutableListOf<Int>()
+        var active = 0
+        var peak = 0
+        var releasedAtClose = -1
+        val run = dag("export") {
+            dag("nested") {
+                onCleanup { releasedAtClose = released.size }
+                val items = channel<Int>("items", capacity = 5, cleanupWorkers = 2) { item ->
+                    active++
+                    peak = maxOf(peak, active)
+                    delay(10)
+                    active--
+                    released.add(item)
+                    if (item % 2 == 0) throw IOException("release $item")
+                }
+                stage("produce") { Generate(1..7, to(items)) }
+                stage("wait") { from(items); work { awaitCancellation() } }
+            }
+        }.start(this)
+        testScheduler.runCurrent()
+        assertEquals(1, run.snapshot().channel("nested/items").pendingSends)
+        assertEquals(0, peak)
+        run.cancel()
+        assertFailsWith<CancellationException> { run.await() }
+        assertEquals(2, peak)
+        assertEquals(6, releasedAtClose)
+        assertEquals((1..6).toList(), released.sorted())
+        val cleanup = run.snapshot().cleanupFailures
+        assertEquals(3L, cleanup.count)
+        assertTrue(cleanup.entries.all { it.path == "export/nested/items" })
+    }
+
+    @Test
+    fun `default cleanup starts during processing and finishes serially before successful return`() = runTest {
+        val events = mutableListOf<String>()
+        val snapshot = dag("export") {
+            val items = channel<Int>("items", capacity = 0) { item ->
+                events.add("start $item")
+                delay(50)
+                events.add("end $item")
+            }
+            stage("produce") {
+                val output = to(items)
+                work { for (item in 1..2) withTimeoutOrNull(10) { output.send(item) } }
+            }
+            stage("consume") {
+                val input = from(items)
+                work {
+                    delay(30)
+                    for (item in input) error("unexpected $item")
+                    events.add("drained")
+                }
+            }
+        }.run()
+        assertEquals(Status.COMPLETED, snapshot.root.status)
+        assertEquals(listOf("start 1", "drained", "end 1", "start 2", "end 2"), events)
+    }
+
+    @Test
+    fun `a full deferred error history keeps the fatal cleanup that cancels the run`() = runTest {
+        val pipeline = dag("export") {
+            val items = channel<Int>("items", capacity = 0) { throw InternalError("release $it") }
+            stage("produce") {
+                val output = to(items)
+                work {
+                    onCleanup { throw InternalError("close") }
+                    for (item in 1..20) withTimeoutOrNull(10) { output.send(item) }
+                }
+            }
+            stage("wait") { from(items); work { awaitCancellation() } }
+        }
+        val failure = assertFailsWith<InternalError> { pipeline.run() }
+        assertEquals("close", failure.message)
+        val suppressed = generateSequence<Throwable>(failure) { it.cause }.flatMap { it.suppressed.asSequence() }
+        assertEquals((1..9).map { "release $it" }, suppressed.map { it.message }.toList())
+    }
+
     @Test
     fun `a fatal release on a suspended send reaches await after other items are released`() = runTest {
         supervisorScope {
@@ -129,6 +242,7 @@ class OwnershipTest {
         assertNull(snapshot.firstFailure)
         assertEquals(Status.CANCELLED, snapshot.root.status)
         assertEquals(4L, snapshot.cleanupFailures.count)
+        assertEquals(List(4) { "export/a" }, snapshot.cleanupFailures.entries.map { it.path })
         val first = assertNotNull(snapshot.cleanupFailures.first)
         assertEquals("export/a", first.path)
         assertEquals(IOException::class.java.name, first.exceptionType)

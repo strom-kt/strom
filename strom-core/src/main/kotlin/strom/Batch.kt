@@ -3,6 +3,7 @@ package strom
 /**
  * Each worker buffers independently and flushes its partial batch on normal input exhaustion.
  * [onDiscard] releases items still in the worker's buffer on failure or cancellation.
+ * It follows the [CleanupScope.onCleanup] contract. Each failed discard is recorded separately.
  * Once a send starts, the output channel owns the batch, even if the send is cancelled.
  */
 public class Batch<T>(
@@ -19,20 +20,9 @@ public class Batch<T>(
         var buffer = mutableListOf<T>()
         if (onDiscard != null) {
             onCleanup {
-                var failure: Throwable? = null
                 for (item in buffer) {
-                    try {
-                        onDiscard(item)
-                    } catch (cause: Throwable) {
-                        if (failure == null || (cause is Error && failure !is Error)) {
-                            failure?.let { cause.addSuppressed(it) }
-                            failure = cause
-                        } else {
-                            failure.addSuppressed(cause)
-                        }
-                    }
+                    attempt { onDiscard(item) }
                 }
-                failure?.let { throw it }
             }
         }
 

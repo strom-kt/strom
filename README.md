@@ -5,15 +5,19 @@
 [![Build](https://github.com/strom-kt/strom/actions/workflows/build.yml/badge.svg)](https://github.com/strom-kt/strom/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/strom-kt/strom/blob/main/LICENSE)
 
-Strom builds I/O pipelines from Kotlin coroutines. Connect stages with typed,
-bounded channels to form a directed acyclic graph (DAG). You choose the worker
-counts and buffer sizes. Strom runs the graph in your coroutine scope without
-requiring a separate execution engine, application framework or monitoring backend.
+Strom is a Kotlin library for processing large datasets in stages. It prioritizes
+throughput over low latency for individual items. For example, you can stream
+millions of product IDs from a database, fetch details over HTTP and write the
+results in batches without loading the whole catalog into memory.
 
-Strom is designed for workloads that spend most of their time waiting on
-databases, HTTP services, message brokers or file storage. It prioritizes
-structured concurrency, backpressure, resource ownership and observability
-over maximum per-item throughput.
+Connect stages with typed, bounded channels to form a directed acyclic graph
+(DAG). Tune each stage independently: run more workers to overlap HTTP requests,
+adjust batch sizes for database writes and choose how much to buffer between
+stages. When a buffer fills, producers suspend until consumers make room.
+This backpressure lets each stage run as fast as downstream capacity allows.
+
+Strom runs the graph in your Kotlin coroutine scope. Execution snapshots help
+you find bottlenecks without a separate execution engine or monitoring backend.
 
 ## Execution guarantees
 

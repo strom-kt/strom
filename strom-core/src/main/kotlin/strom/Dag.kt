@@ -92,20 +92,26 @@ public class DagBuilder internal constructor(
         check(wiring) { "Wiring has finished for ${parent.path}" }
     }
 
-    /** onUndelivered runs synchronously in an arbitrary context. It must not block or throw. */
+    /**
+     * Full channels suspend senders. For discarded items, up to [cleanupWorkers] callbacks
+     * run concurrently before the owning DAG cleans up. [onUndelivered] may suspend.
+     * Repeatedly cancelling sends can build a cleanup backlog independent of [capacity].
+     */
     public fun <T> channel(
         name: String,
         capacity: Int = 64,
-        onUndelivered: ((T) -> Unit)? = null,
+        cleanupWorkers: Int = 1,
+        onUndelivered: (suspend (T) -> Unit)? = null,
     ): Connection<T> {
         checkWiring()
         require(name.isNotBlank() && '/' !in name) {
             "Invalid channel name '$name' in ${parent.path}: expected a nonblank name without '/'"
         }
         require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
+        require(cleanupWorkers > 0) { "Channel $name needs at least one cleanup worker" }
         val path = parent.path + "/" + name
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
-        return Connection(path, capacity, onUndelivered, report).also {
+        return Connection(path, capacity, cleanupWorkers, onUndelivered, report).also {
             channels.add(it)
             parent.localChannels.add(it)
         }

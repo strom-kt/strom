@@ -54,13 +54,21 @@ public fun ExecutionSnapshot.format(): String = buildString {
         }
     }
 
-    fun failure(title: String, path: String, type: String, message: String?) {
-        append("\n\n$title\n  $path  $type")
+    fun failure(path: String, type: String, message: String?) {
+        append("\n  $path  $type")
         if (message != null) append(": ").append(message.lineSequence().joinToString("\n    "))
     }
-    firstFailure?.let { failure("First failure", it.path, it.exceptionType, it.message) }
-    cleanupFailures.first?.let {
-        failure("Cleanup failures: ${cleanupFailures.count} (first)", it.path, it.exceptionType, it.message)
+    firstFailure?.let {
+        append("\n\nFirst failure")
+        failure(it.path, it.exceptionType, it.message)
     }
-    cleanupFailures.fatal?.let { failure("Fatal cleanup error", it.path, it.exceptionType, it.message) }
+    if (cleanupFailures.count > 0) {
+        append("\n\nCleanup failures: ${cleanupFailures.count}")
+        cleanupFailures.entries.forEach { failure(it.path, it.exceptionType, it.message) }
+        if (cleanupFailures.omitted > 0) append("\n  ${cleanupFailures.omitted} more omitted")
+    }
+    cleanupFailures.fatal?.let {
+        append("\n\nFatal cleanup error")
+        failure(it.path, it.exceptionType, it.message)
+    }
 }

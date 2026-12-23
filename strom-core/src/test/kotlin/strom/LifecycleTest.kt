@@ -25,6 +25,46 @@ import kotlin.test.assertTrue
 
 class LifecycleTest {
     @Test
+    fun `cleanup history keeps the first ten summaries including timeouts across scopes`() = runTest {
+        val snapshot = dag("export") {
+            repeat(10) { index -> onCleanup { error("root $index") } }
+            stage("fetch") {
+                Stage {
+                    onCleanup { error("shared") }
+                    work {
+                        onCleanup { error("x".repeat(2048)) }
+                        onCleanup { withTimeout(10) { awaitCancellation() } }
+                    }
+                }
+            }
+        }.run()
+        val cleanup = snapshot.cleanupFailures
+        assertEquals(13L, cleanup.count)
+        assertEquals(3L, cleanup.omitted)
+        assertEquals(TimeoutCancellationException::class.java.name, cleanup.first?.exceptionType)
+        assertEquals("export/fetch/worker-1", cleanup.first?.path)
+        assertEquals("x".repeat(1024), cleanup.entries[1].message)
+        assertEquals("export/fetch", cleanup.entries[2].path)
+        assertEquals(List(7) { "export" }, cleanup.entries.drop(3).map { it.path })
+        assertEquals((9 downTo 3).map { "root $it" }, cleanup.entries.drop(3).map { it.message })
+        val formatted = snapshot.format()
+        assertTrue("root 3" in formatted && "root 2" !in formatted && "3 more omitted" in formatted)
+    }
+
+    @Test
+    fun `concurrent releases count every exception after the history fills`() = runTest {
+        val snapshot = withContext(Dispatchers.Default) {
+            dag("export") {
+                stage("fetch", workers = 64) {
+                    work { onCleanup { error("release") } }
+                }
+            }.run()
+        }
+        assertEquals(64L, snapshot.cleanupFailures.count)
+        assertEquals(10, snapshot.cleanupFailures.entries.map { it.path }.distinct().size)
+    }
+
+    @Test
     fun `local timeouts stop siblings before attached children finish cleanup`() = runTest {
         for (duringSetup in listOf(false, true)) {
             val events = mutableListOf<String>()
@@ -607,7 +647,7 @@ class LifecycleTest {
     }
 
     @Test
-    fun `batch releases every buffered item even if one discard throws`() = runTest {
+    fun `batch releases every buffered item and records each failed discard`() = runTest {
         val released = mutableListOf<Int>()
         val run = dag("export") {
             val items = channel<Int>("items")
@@ -623,7 +663,7 @@ class LifecycleTest {
                 Batch(from(items), to(batches), size = 6) {
                     delay(1)
                     released.add(it)
-                    if (it == 1) error("release")
+                    if (it % 2 == 1) error("release $it")
                 }
             }
             stage("save") { from(batches); work { awaitCancellation() } }
@@ -633,7 +673,10 @@ class LifecycleTest {
         run.cancel()
         assertFailsWith<CancellationException> { run.await() }
         assertEquals((1..5).toList(), released.sorted())
-        assertEquals(1L, run.snapshot().cleanupFailures.count)
+        val cleanup = run.snapshot().cleanupFailures
+        assertEquals(3L, cleanup.count)
+        assertEquals(setOf("release 1", "release 3", "release 5"), cleanup.entries.map { it.message }.toSet())
+        assertTrue(cleanup.entries.all { it.path.startsWith("export/batch/worker-") })
     }
 
     @Test

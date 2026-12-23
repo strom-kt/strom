@@ -83,8 +83,12 @@ class Monitor(private val run: DagExecution) : AutoCloseable {
         snapshot.firstFailure?.let {
             appendLine("Failure: ${it.path} ${it.exceptionType}: ${it.message}")
         }
-        snapshot.cleanupFailures.first?.let {
-            appendLine("Cleanup failures: ${snapshot.cleanupFailures.count}, first: ${it.path} ${it.exceptionType}: ${it.message}")
+        val cleanup = snapshot.cleanupFailures
+        if (cleanup.count > 0) {
+            appendLine("Cleanup failures: ${cleanup.count} (${cleanup.omitted} omitted)")
+            for (entry in cleanup.entries) {
+                appendLine("  ${entry.path} ${entry.exceptionType}: ${entry.message}")
+            }
         }
         snapshot.cleanupFailures.fatal?.let {
             appendLine("Fatal cleanup error: ${it.path} ${it.exceptionType}: ${it.message}")

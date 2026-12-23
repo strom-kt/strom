@@ -64,11 +64,18 @@ public data class ExecutionSnapshot(
         ?: throw NoSuchElementException("No channel at ${root.path}/$path")
 }
 
+/** [count] includes all ordinary exceptions. [entries] holds the first ten, in recording order. */
 public data class CleanupFailures(
     val count: Long = 0,
-    val first: CleanupFailure? = null,
+    val entries: List<CleanupFailure> = emptyList(),
     val fatal: CleanupFailure? = null,
-)
+) {
+    public val first: CleanupFailure? get() = entries.firstOrNull()
+    public val omitted: Long get() = count - entries.size
+}
+
+private const val CLEANUP_LIMIT = 10
+private const val MESSAGE_LIMIT = 1024
 
 public data class CleanupFailure(
     val path: String,
@@ -94,6 +101,7 @@ internal class ExecutionReport {
     private val failures = mutableListOf<Throwable>()
     private val failedPaths = mutableSetOf<String>()
     private val deferredErrors = mutableListOf<Error>()
+    private var fatalCount = 0
     private lateinit var execution: Job
 
     suspend fun execute(root: Node): Unit = coroutineScope {
@@ -133,15 +141,25 @@ internal class ExecutionReport {
     }
 
     fun recordCleanup(path: String, cause: Throwable, deferFatal: Boolean = false) {
-        val failure = CleanupFailure(path, cause.javaClass.name, cause.message, Instant.now())
+        fun summary() = CleanupFailure(path, cause.javaClass.name, cause.message?.take(MESSAGE_LIMIT), Instant.now())
         if (cause is Error) {
             synchronized(this) {
-                cleanupFailures.updateAndGet { if (it.fatal == null) it.copy(fatal = failure) else it }
-                if (deferFatal) deferredErrors.add(cause) else failures.add(cause)
+                cleanupFailures.updateAndGet { if (it.fatal == null) it.copy(fatal = summary()) else it }
+                // Deferred channel errors must never crowd out the error that cancels the execution.
+                if (deferFatal) {
+                    if (deferredErrors.size + fatalCount < CLEANUP_LIMIT) deferredErrors.add(cause)
+                } else if (fatalCount < CLEANUP_LIMIT) {
+                    if (deferredErrors.size + fatalCount == CLEANUP_LIMIT) deferredErrors.removeLast()
+                    failures.add(cause)
+                    fatalCount++
+                }
             }
             if (!deferFatal) execution.cancel()
         } else {
-            cleanupFailures.updateAndGet { it.copy(count = it.count + 1, first = it.first ?: failure) }
+            cleanupFailures.updateAndGet {
+                val entries = if (it.entries.size < CLEANUP_LIMIT) java.util.List.copyOf(it.entries + summary()) else it.entries
+                it.copy(count = it.count + 1, entries = entries)
+            }
         }
     }
 
@@ -303,13 +321,21 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
     private suspend fun executeDag(dag: DagBuilder, report: ExecutionReport) {
         try {
             coroutineScope {
-                children.map { child ->
-                    async(CoroutineName("${report.id}/${child.path}")) { child.execute(report) }
-                }.awaitAll()
+                try {
+                    localChannels.forEach { it.startCleanup(this) }
+                    coroutineScope {
+                        children.map { child ->
+                            async(CoroutineName("${report.id}/${child.path}")) { child.execute(report) }
+                        }.awaitAll()
+                    }
+                } catch (cause: Throwable) {
+                    localChannels.forEach { it.cancel() }
+                    throw cause
+                } finally {
+                    // No more senders or receivers. Join the drains before releasing shared resources.
+                    localChannels.forEach { it.finishCleanup() }
+                }
             }
-        } catch (cause: Throwable) {
-            localChannels.forEach { it.cancel() }
-            throw cause
         } finally {
             dag.cleanup(path, report)
         }

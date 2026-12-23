@@ -1,8 +1,14 @@
 package strom
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelIterator
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -23,12 +29,14 @@ public class AbandonedQueueException(public val queuePath: String, message: Stri
 public class Connection<T> internal constructor(
     public val path: String,
     public val capacity: Int,
-    private val onUndelivered: ((T) -> Unit)?,
+    private val cleanupWorkers: Int,
+    private val onUndelivered: (suspend (T) -> Unit)?,
     private val report: ExecutionReport,
 ) {
     internal val producers = mutableSetOf<Node>()
     internal val consumers = mutableSetOf<Node>()
     private val outstanding = AtomicLong()
+    private val discarded = onUndelivered?.let { Channel<T>(Channel.UNLIMITED) }
     private val channel = Channel<T>(capacity, onUndeliveredElement = ::discard)
     // hasNext() removes an item from Kotlin's channel before next() hands it to the stage.
     private val reservations = ConcurrentHashMap.newKeySet<ChannelIterator<T>>()
@@ -44,12 +52,31 @@ public class Connection<T> internal constructor(
 
     private fun discard(value: T) {
         outstanding.decrementAndGet()
-        try {
-            onUndelivered?.invoke(value)
-        } catch (failure: Throwable) {
-            // Kotlin can route errors from a cancelled send to the uncaught handler.
-            report.recordCleanup(path, failure, deferFatal = true)
+        // Kotlin's undelivered-element hook cannot suspend, even during channel cancellation.
+        discarded?.trySend(value)?.getOrThrow()
+    }
+
+    internal fun startCleanup(scope: CoroutineScope) {
+        val queue = discarded ?: return
+        val release = checkNotNull(onUndelivered)
+        repeat(cleanupWorkers) {
+            // Enter the protected drain before a producer can send, even if cancellation races startup.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) {
+                    for (value in queue) {
+                        try {
+                            coroutineScope { release(value) }
+                        } catch (failure: Throwable) {
+                            report.recordCleanup(path, failure, deferFatal = true)
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    internal fun finishCleanup() {
+        discarded?.close()
     }
 
     internal fun output(node: Node) = Output<T> { value ->

@@ -19,15 +19,30 @@ public class StageScope internal constructor() : CleanupScope() {
 /** Each worker has its own cleanup stack. */
 public class WorkerScope internal constructor() : CleanupScope()
 
-/** Hides the surrounding wiring and setup DSL inside cleanup callbacks. */
+/** Cleanup operations for the current resource owner. */
 @StromDsl
-public object CleanupContext
+public class CleanupContext internal constructor(private val path: String, private val report: ExecutionReport) {
+    /** Record a failed release and continue, for example when releasing a collection of items. */
+    public suspend fun attempt(release: suspend () -> Unit) {
+        try {
+            release()
+        } catch (failure: Throwable) {
+            report.recordCleanup(path, failure)
+        }
+    }
+}
 
 @StromDsl
 public sealed class CleanupScope {
     private var callbacks: MutableList<suspend CleanupContext.() -> Unit>? = mutableListOf()
 
-    /** Run after success, failure or cancellation, in reverse registration order. */
+    /**
+     * Run after success, failure or cancellation, in reverse registration order.
+     * Keep cleanup self-contained: release resources or log, without starting pipelines,
+     * launching concurrent work, using pipeline channels or waiting on other stages.
+     * You control timeouts and dispatchers. Execution waits for the callback to finish.
+     * Avoid throwing; Strom records exceptions in [ExecutionSnapshot.cleanupFailures].
+     */
     @Synchronized
     public fun onCleanup(callback: suspend CleanupContext.() -> Unit) {
         checkNotNull(callbacks) { "Cleanup has already started" }.add(callback)
@@ -35,20 +50,22 @@ public sealed class CleanupScope {
 
     internal suspend fun cleanup(path: String, report: ExecutionReport) {
         val stack = synchronized(this) { checkNotNull(callbacks).also { callbacks = null } }
+        if (stack.isEmpty()) return
+        val context = CleanupContext(path, report)
         for (callback in stack.asReversed()) {
-            var fatal: Error? = null
+            var reported = false
             try {
                 withContext(NonCancellable) {
                     try {
-                        CleanupContext.callback()
+                        context.callback()
                     } catch (error: Error) {
-                        // Keep the original error before stack recovery copies it across withContext.
-                        fatal = error
+                        report.recordCleanup(path, error)
+                        reported = true
                         throw error
                     }
                 }
             } catch (failure: Throwable) {
-                report.recordCleanup(path, fatal ?: failure)
+                if (!reported) report.recordCleanup(path, failure)
             }
         }
     }

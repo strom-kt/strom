@@ -11,6 +11,7 @@ callers whose source still compiles. Inline `stage` blocks that return `work` st
   `awaitCancellation()` and `error()` still compile directly inside `Stage` because
   they return `Nothing`, but now run once during initialization, before any worker starts.
 - Classes implementing `Stage` now override `StageScope.initialize()` instead of `run()`.
+- `channel` now runs `onUndelivered` asynchronously. If you passed the callback as the third positional argument, use `onUndelivered = …` or a trailing lambda. Wait for the owning DAG to finish before assuming releases are complete.
 - Use `CleanupFailure.path` instead of `channelPath`. Cleanup can now fail in a DAG, stage or worker too.
 
 ## Define a pipeline
@@ -314,9 +315,18 @@ remaining queued items before running its own cleanup. Declare shared queues
 and close their pools in the DAG that contains all their producers and consumers.
 
 Within each scope, callbacks run in reverse registration order on success,
-failure and cancellation. They can suspend and run under `NonCancellable`.
-Bound slow operations with a timeout: the execution waits for cleanup before
-publishing its final snapshot. A thrown callback never skips the next one.
+failure and cancellation. `onCleanup`, `Batch.onDiscard` and `onUndelivered` can suspend. Strom
+runs them under `NonCancellable` and waits for them before publishing the final
+snapshot. If one throws, Strom still calls the next one.
+
+Keep cleanup self-contained. Release resources or write a log entry. Don't
+launch concurrent work, start another pipeline, use pipeline channels or wait
+for another stage. Strom doesn't enforce these restrictions. A callback that
+never returns can prevent the run from finishing.
+
+You control how long cleanup takes. Use `withTimeout` for suspending operations
+and `withContext(Dispatchers.IO)` for blocking calls such as deleting a temporary
+file. A coroutine timeout alone can't interrupt arbitrary blocking code.
 See [cleanup diagnostics](#who-releases-a-resource) for how Strom reports failures.
 
 ## What does Strom own?
@@ -440,16 +450,49 @@ stage("batch") {
 
 Strom calls `onUndelivered` for discarded items, including rejected sends,
 cancelled pending sends that never reached a consumer, and items reserved by
-`hasNext()` but never taken. The callback runs synchronously and may run on
-different threads. Keep it fast, thread-safe, non-blocking and non-throwing.
-If `onUndelivered` or `onCleanup` throws an `Exception`, Strom continues with
-the remaining callbacks. `Batch` attempts every discard and reports failures
-from one worker's buffer as one cleanup failure. Inspect
-`execution.snapshot().cleanupFailures.count` and `.first` for the total and the first
-error's channel, DAG, stage or worker path, exception type, message and time. Strom does not retry
-releases or change the execution outcome. A handled send timeout can therefore
-leave cleanup errors even on a successful run. The snapshot returned by `run()`
-or `await()` includes these diagnostics.
+`hasNext()` but never taken. A full channel suspends the sender without
+discarding anything.
+
+By default, one cleanup worker per channel with an `onUndelivered` callback
+releases items one at a time. To overlap independent I/O operations, set
+`cleanupWorkers` and make sure the callback is safe to run concurrently:
+
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.file.Files
+import java.nio.file.Path
+
+// Inside the DAG
+val filesChannel = channel<Path>("files", capacity = 100, cleanupWorkers = 4) { file ->
+    withContext(Dispatchers.IO) {
+        Files.deleteIfExists(file)
+    }
+}
+```
+
+Cleanup can overlap processing. A failed `send` can return before the callback
+finishes. The owning DAG waits for all releases before running its own
+`onCleanup`, even on cancellation.
+
+**Repeated send timeouts bypass backpressure.** Kotlin's synchronous discard
+hook queues items for Strom's cleanup workers. The queue is unbounded. If you
+repeatedly cancel sends and keep producing faster than cleanup can release
+items, the backlog can exhaust memory regardless of channel capacity.
+Prefer timing out external calls or the whole run when every item matters.
+
+Avoid throwing from cleanup. If a callback throws an `Exception`, including a
+timeout, Strom records it and continues without retrying or changing the run's
+outcome. `Batch` attempts every discard and records each failure separately.
+In your own `onCleanup`, wrap each independent release in `attempt { … }` to
+keep going if one fails.
+
+Check `snapshot.cleanupFailures` even on successful runs. `count` includes all
+ordinary exceptions. `entries` holds the first ten in recording order across
+the execution, with the channel, worker, stage or DAG path, exception type,
+message (up to 1,024 characters) and time. `first` returns the first entry or
+`null`. `omitted` counts the rest. `snapshot.format()` shows the retained
+entries and how many were omitted.
 
 `cleanupFailures.fatal` describes the first JVM `Error` from a cleanup
 callback. It includes the path, type, message and time without changing
@@ -458,12 +501,9 @@ the remaining work. An `Error` in `onUndelivered` is deferred until the run ends
 The first failure to trigger cancellation stays primary. If `onCleanup` triggers
 cancellation, Strom rethrows that `Error` after cleanup and suppresses independent
 failures from siblings shutting down. If a worker failed first, its exception
-stays primary and the cleanup error is suppressed. If the cleanup error
-already wraps the primary exception, Strom keeps it in `cleanupFailures.fatal`
-without attaching it back to its cause, which would create a cycle.
-
-For blocking cleanup, such as deleting a temporary workspace, use a `finally`
-block around the run and an appropriate dispatcher instead.
+stays primary. Strom retains up to ten cleanup `Error` objects for propagation,
+prioritizing errors from `onCleanup` over deferred channel errors. It skips
+suppression if attaching an error would create a cycle.
 
 ## Which worker failed?
 
@@ -482,8 +522,9 @@ error. The inner `DagExecutionException` retains its own snapshot in the cause c
 `snapshot.firstFailure` describes the first stage or worker failure, including
 initialization errors and queue violations. It can differ from the exception
 that triggered cancellation. For example, if a fatal cleanup error cancels a
-sibling and that sibling fails during shutdown, `cleanupFailures.fatal` describes
-the primary error and `firstFailure` describes the sibling's failure.
+sibling and that sibling fails during shutdown, `firstFailure` describes the
+sibling's failure. `cleanupFailures.fatal` may describe an earlier deferred
+channel error. Check the thrown exception to identify the primary failure.
 
 Inspect `DagExecutionException.cause?.suppressed` for independent failures, or
 `suppressed` on the error itself when the primary failure is a JVM `Error`.
