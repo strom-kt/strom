@@ -68,7 +68,7 @@ class Export(
                 Batch(from(missesChannel), to(batchesChannel), size = 4)
             }
             stage("fetch", workers = fetchWorkers) {
-                productFetcher.run(
+                productFetcher.downloadProductNames(
                     batches = from(batchesChannel),
                     products = to(productsChannel),
                     errors = to(errorsChannel),
@@ -158,7 +158,7 @@ class Export(
 }
 
 class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>) {
-    fun run(
+    fun downloadProductNames(
         batches: Input<List<Request>>,
         products: Output<Product>,
         errors: Output<String>,

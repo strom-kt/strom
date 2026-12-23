@@ -222,7 +222,10 @@ import strom.Stage
 
 @Component
 class ProductFetcher(private val client: ProductClient) {
-    fun run(requests: Input<List<Int>>, products: Output<String>) = Stage {
+    fun downloadProductNames(
+        requests: Input<List<Int>>,
+        products: Output<String>,
+    ) = Stage {
         for (ids in requests) {
             for (name in client.fetch(ids)) {
                 products.send(name)
@@ -236,12 +239,15 @@ Inject `productFetcher` into the pipeline builder and replace the `fetch` stage:
 
 ```kotlin
 stage("fetch", workers = 2) {
-    productFetcher.run(requests = from(requestsChannel), products = to(productsChannel))
+    productFetcher.downloadProductNames(
+        requests = from(requestsChannel),
+        products = to(productsChannel),
+    )
 }
 ```
 
-`productFetcher.run(...)` returns a fresh `Stage` during wiring. Both workers
-share it. The singleton client must support concurrent calls across runs.
+You can name the method anything you like. `downloadProductNames` returns a fresh
+`Stage` during wiring. Both workers share it. The singleton client must support concurrent calls across runs.
 Without Spring, construct `ProductFetcher(client)` directly.
 
 ## 4. Example: Monitoring concurrent runs with strom-micrometer

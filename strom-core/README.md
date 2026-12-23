@@ -60,12 +60,12 @@ the execution while it runs, use `val run = squares.start(scope)`, then call
 ## Reuse a component across executions
 
 The [catalog export](../example/src/main/kotlin/example/Export.kt) uses a `ProductFetcher`
-with a long-lived fetch client. Its `run` method takes the current execution's
+with a long-lived fetch client. Its `downloadProductNames` method takes the current execution's
 channels as named, typed parameters. One batch can produce both products and errors.
 
 ```kotlin
 class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>) {
-    fun run(
+    fun downloadProductNames(
         batches: Input<List<Request>>,
         products: Output<Product>,
         errors: Output<String>,
@@ -89,7 +89,7 @@ The pipeline chooses the worker count and connects each parameter to a channel:
 
 ```kotlin
 stage("fetch", workers = 2) {
-    productFetcher.run(
+    productFetcher.downloadProductNames(
         batches = from(batchesChannel),
         products = to(productsChannel),
         errors = to(errorsChannel),
@@ -97,9 +97,9 @@ stage("fetch", workers = 2) {
 }
 ```
 
-`productFetcher.run(...)` creates a fresh `Stage` during wiring. The two workers
-start fetching only when Strom calls `Stage.run()`. The component method name
-is a convention. Keep execution-specific channels in the returned `Stage`.
+`downloadProductNames` creates a fresh `Stage` during wiring. You choose the method
+name. The two workers start fetching only when Strom calls `Stage.run()`.
+Keep execution-specific channels in the returned `Stage`.
 If you share a component across runs, its dependencies must support concurrent calls.
 
 ## What does Strom own?
