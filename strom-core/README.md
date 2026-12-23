@@ -537,10 +537,11 @@ Cleanup can overlap processing. A failed `send` can return before the callback
 finishes. The owning DAG waits for all releases before running its own
 `onCleanup`, even on cancellation.
 
-**Repeated send timeouts bypass backpressure.** Kotlin's synchronous discard
-hook queues items for Strom's cleanup workers. The queue is unbounded. If you
-repeatedly cancel sends and keep producing faster than cleanup can release
-items, the backlog can exhaust memory regardless of channel capacity.
+**Repeatedly cancelling sends or receives can build a cleanup backlog.**
+Even after a successful send, Kotlin can discard the item if the receiver is
+cancelled before it resumes. Channel capacity doesn't limit Strom's cleanup
+queue. If items are discarded faster than cleanup workers can release them,
+the backlog can exhaust memory.
 Prefer timing out external calls or the whole run when every item matters.
 
 If a cleanup callback throws, Strom records the failure and runs the remaining

@@ -98,7 +98,7 @@ public class DagBuilder internal constructor(
      * Full channels suspend senders. For discarded items, up to [cleanupWorkers] callbacks
      * run concurrently before the owning DAG cleans up. [onUndelivered] may suspend.
      * Use [CleanupContext.attempt] for each independent release within a discarded batch.
-     * Repeatedly cancelling sends can build a cleanup backlog independent of [capacity].
+     * Repeatedly cancelling sends or receives can build a cleanup backlog independent of [capacity].
      */
     public fun <T> channel(
         name: String,
