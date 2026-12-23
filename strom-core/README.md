@@ -102,6 +102,9 @@ the execution. Cancelling the scope cancels all its children, while
 `execution.cancel()` cancels just that execution.
 
 ```kotlin
+import kotlinx.coroutines.coroutineScope
+import strom.format
+
 coroutineScope {
     val execution = squares.start(this)
     println(execution.snapshot().format())
@@ -119,6 +122,10 @@ catch the failure from `await()`. Use `supervisorScope` to let the other
 execution continue:
 
 ```kotlin
+import kotlinx.coroutines.supervisorScope
+import strom.DagExecutionException
+import strom.format
+
 supervisorScope {
     val first = squares.start(this)
     val second = squares.start(this)
@@ -295,7 +302,7 @@ cancelled pending sends that never reached a consumer, and items reserved by
 different threads. Keep it fast, thread-safe, non-blocking and non-throwing.
 If a callback throws an `Exception`, Strom continues releasing other items and
 queues. Inspect
-`run.snapshot().cleanupFailures.count` and `.first` for the total and the first
+`execution.snapshot().cleanupFailures.count` and `.first` for the total and the first
 error's channel path, exception type, message and time. Strom does not retry
 releases or change the execution outcome. A handled send timeout can therefore
 leave cleanup errors even on a successful run. The snapshot returned by `run()`
@@ -336,7 +343,7 @@ cancellation leave `firstFailure` null.
 
 Worker paths such as `export/resolve/fetch/worker-2` are stable across runs.
 Strom prefixes each `CoroutineName` with the execution UUID, so the full name
-is `"${run.id}/${failure.path}"`. Workers are numbered from 1. If Strom detects
+is `"${execution.id}/${failure.path}"`. Workers are numbered from 1. If Strom detects
 an abandoned queue after the workers return, `worker` is null and `path` names
 the stage. Concurrent failures can race; the first recorded failure is a starting
 point for investigation, not a guarantee of chronological order.
@@ -361,12 +368,12 @@ not advance these timestamps.
 
 | Status | Meaning |
 | --- | --- |
-| `OPEN` | Producers can still send. |
+| `OPEN` | Producers haven't all finished. Sends fail if all consumers have returned. |
 | `DRAINING` | Producers finished but consumers still have items to take. |
 | `CLOSED` | Producers finished and consumers took all items. |
 | `CANCELLED` | The run stopped before the queue closed normally. |
 
-Inspect `run.snapshot().channel("numbers")`. A sustained full `estimatedDepth`
+Inspect `execution.snapshot().channel("numbers")`. A sustained full `estimatedDepth`
 with `pendingSends > 0` suggests downstream backpressure. `outstanding` counts
 items from send registration until the consumer calls `next()` or the item is
 discarded. It includes blocked sends, so it can exceed capacity. Counts are sampled
@@ -401,6 +408,7 @@ progress. An empty list says nothing about HTTP calls or other work outside Stro
 Share one optional registry across the executions you want to observe:
 
 ```kotlin
+import strom.ExecutionRegistry
 import kotlin.time.Duration.Companion.minutes
 
 val registry = ExecutionRegistry(retention = 5.minutes, maxRetainedExecutions = 1000)
@@ -428,6 +436,10 @@ Use an application-owned, supervised scope for readers so a failure in one reade
 cannot cancel the others or the DAG. Use a dispatching context, not `Unconfined`.
 
 ```kotlin
+import kotlinx.coroutines.launch
+import strom.ConsumerShutdownTimeoutException
+import strom.SubscriptionOverflowException
+
 val alerts = registry.subscribe("alerts", capacity = 100)
 val reader = applicationScope.launch {
     try {

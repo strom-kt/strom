@@ -252,39 +252,50 @@ Without Spring, construct `ProductFetcher(client)` directly.
 
 ## 4. Example: Monitoring concurrent runs with strom-micrometer
 
-The optional `strom-micrometer` module includes `strom-core`. Run the first
-pipeline twice with one collector and your application's `MeterRegistry`:
+The optional `strom-micrometer` module includes `strom-core`. Create one collector
+at application startup. Give it your `MeterRegistry` and an application scope
+backed by a `SupervisorJob` so a monitoring failure doesn't cancel pipeline runs.
 
 ```kotlin
 import io.micrometer.core.instrument.MeterRegistry
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import strom.Dag
 import strom.ExecutionRegistry
 import strom.micrometer.StromMetrics
 import kotlin.time.Duration.Companion.seconds
 
-suspend fun monitor(pipeline: Dag, meters: MeterRegistry) = supervisorScope {
-    val executions = ExecutionRegistry()
-    val metrics = StromMetrics(executions, meters, this)
-    val sampler = launch {
+class PipelineMonitor(applicationScope: CoroutineScope, meters: MeterRegistry) {
+    private val executions = ExecutionRegistry()
+    private val metrics = StromMetrics(executions, meters, applicationScope)
+    private val reportFailure = CoroutineExceptionHandler { _, failure ->
+        System.err.println("Strom sampling stopped: $failure")
+    }
+    private val sampler = applicationScope.launch(reportFailure) {
         metrics.collectEvery(15.seconds)
     }
-    try {
-        coroutineScope {
-            repeat(2) {
-                launch {
-                    pipeline.run(executions)
-                }
+
+    suspend fun runTwice(pipeline: Dag) = coroutineScope {
+        repeat(2) {
+            launch {
+                pipeline.run(executions)
             }
         }
-    } finally {
+    }
+
+    suspend fun shutdown() {
         metrics.shutdown()
         sampler.join()
     }
 }
 ```
+
+Call `monitor.runTwice(pipeline)` to run the first example twice concurrently.
+Handle pipeline failures at the call site. Call `monitor.shutdown()` separately
+at application shutdown, after all runs finish and before cancelling the scope.
+Shutdown can throw a monitoring error, so don't put it in a run's `finally` block.
 
 `collectEvery` samples live snapshots immediately and every 15 seconds. Both
 short runs can finish between samples, so `strom.channel.depth` may never
@@ -292,8 +303,7 @@ appear. A separate subscriber records each completion, so after `shutdown()`
 the `strom.execution.duration` timer still counts both runs. Shutdown removes
 live gauges but keeps counters and timers.
 
-Your registry controls export timing. In a service, keep the collector alive
-across requests and call `shutdown()` once after the last run.
+Your registry controls export timing.
 
 ## Further reading
 
