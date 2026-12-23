@@ -438,6 +438,30 @@ The producer must not release the item in a catch block: a consumer may have
 already taken it. The consumer owns the item once `next()` returns, including
 inside a `for` loop. Release it in `finally` or transfer it to another queue.
 
+If releasing a delivered item can suspend, use `NonCancellable` so cancellation
+doesn't interrupt the release at its first suspension point:
+
+```kotlin
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
+// Inside work, when this worker is the last owner of each buffer
+for (buffer in buffers) {
+    try {
+        process(buffer)
+    } finally {
+        withContext(NonCancellable) {
+            pool.release(buffer)
+        }
+    }
+}
+```
+
+This `finally` runs as part of the worker. Exceptions from it follow Kotlin's
+normal exception rules and don't appear in `cleanupFailures`. Release each
+item promptly: registering `onCleanup` per item would retain it until the
+worker exits.
+
 `Batch` flushes partial batches when input closes normally. On failure or cancellation,
 its worker cleanup calls `onDiscard` for each item still in its buffer. Once a send
 starts, the output channel owns the entire batch. For pooled buffers, cover all
@@ -599,15 +623,19 @@ not advance these timestamps.
 | --- | --- |
 | `OPEN` | Producers haven't all finished. Sends fail if all consumers have returned. |
 | `DRAINING` | Producers finished but consumers still have items to take. |
-| `CLOSED` | Producers finished and consumers took all items. |
+| `CLOSED` | Producers finished and no items remain outstanding. |
 | `CANCELLED` | The run stopped before the queue closed normally. |
 
 Inspect `execution.snapshot().channel("numbers")`. A sustained full `estimatedDepth`
 with `pendingSends > 0` suggests downstream backpressure. `outstanding` counts
 items from send registration until the consumer calls `next()` or the item is
-discarded. It includes blocked sends, so it can exceed capacity. Counts are sampled
-independently; pending calls include in-flight operations, and cancelled queues
-can discard buffered values. Inspect `root.child("square")` on the snapshot for
+discarded. It includes blocked sends, so it can exceed capacity. `estimatedDepth`
+subtracts pending sends from `outstanding` and limits the result to the buffer's
+capacity. A cancelled receive can discard an item after a successful send, so
+`sent - received` can stay positive even when the queue is empty. In-flight
+operations and independently sampled counters can still cause brief inaccuracies.
+
+Inspect `root.child("square")` on the snapshot for
 timestamps, worker counts and throughput counters. Calling `dag("resolve")`
 inside `dag("catalog")` groups its stages under `catalog/resolve` in the same
 snapshot tree. The nested DAG runs and fails with its parent.

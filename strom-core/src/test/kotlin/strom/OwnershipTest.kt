@@ -3,6 +3,7 @@ package strom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.supervisorScope
@@ -362,9 +363,9 @@ class OwnershipTest {
     }
 
     @Test
-    fun `cancellation releases buffered and suspended sends but not received or unsent items`() = runTest {
+    fun `cancellation leaves delivered items to the consumer and queued and pending sends to Strom`() = runTest {
         val released = mutableListOf<Int>()
-        val taken = mutableListOf<Int>()
+        val releasedByConsumer = mutableListOf<Int>()
         val execution = dag("export") {
             val items = channel<Int>("items", capacity = 1) { released.add(it) }
             stage("produce") { Generate(1..4, to(items)) }
@@ -372,8 +373,14 @@ class OwnershipTest {
                 val input = from(items)
                 work {
                     for (item in input) {
-                        taken.add(item)
-                        awaitCancellation()
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            withContext(NonCancellable) {
+                                delay(10)
+                                releasedByConsumer.add(item)
+                            }
+                        }
                     }
                 }
             }
@@ -383,9 +390,10 @@ class OwnershipTest {
         assertEquals(1, execution.snapshot().channel("items").pendingSends)
         execution.cancel()
         assertFailsWith<CancellationException> { execution.await() }
-        assertEquals(listOf(1), taken)
+        assertEquals(listOf(1), releasedByConsumer)
         assertEquals(listOf(2, 3), released.sorted())
         assertEquals(0L, execution.snapshot().channel("items").outstanding)
+        assertEquals(0L, execution.snapshot().channel("items").estimatedDepth)
     }
 
     @Test

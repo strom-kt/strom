@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -77,6 +79,57 @@ class StromMetricsTest {
         assertEquals(39.5, gauge("channel.send.age.max"))
         live.update(listOf(sample(3)))
         assertEquals(2.5, gauge("channel.send.age.max"))
+    }
+
+    @Test
+    fun `a cancelled receive leaves the queue empty for the replacement reader`() = runTest {
+        val metrics = StromMetrics(registry, meters, backgroundScope)
+        val waiting = CompletableDeferred<Job>()
+        val resume = CompletableDeferred<Unit>()
+        val discarded = mutableListOf<Int>()
+        val taken = mutableListOf<Int>()
+        val run = dag("export") {
+            val items = channel<Int>("items", capacity = 1) { discarded.add(it) }
+            stage("source") {
+                val output = to(items)
+                work {
+                    val reader = waiting.await()
+                    output.send(1)
+                    // Cancel after handoff, before the test dispatcher resumes the reader.
+                    reader.cancel()
+                    resume.await()
+                    output.send(2)
+                }
+            }
+            stage("sink") {
+                val input = from(items)
+                work {
+                    coroutineScope {
+                        launch {
+                            waiting.complete(coroutineContext.job)
+                            for (item in input) taken.add(item)
+                        }
+                    }
+                    for (item in input) taken.add(item)
+                }
+            }
+        }.start(this, registry)
+        testScheduler.runCurrent()
+        val live = run.snapshot().channel("items")
+        assertEquals(listOf(1), discarded)
+        assertEquals(1, live.pendingReceives)
+        assertEquals(0L, live.outstanding)
+        metrics.collect()
+        assertEquals(0.0, gauge("channel.depth"))
+        assertEquals(0.0, gauge("channel.full"))
+        assertEquals(1.0, gauge("channel.empty"))
+        resume.complete(Unit)
+        val final = run.await().channel("items")
+        assertEquals(listOf(2), taken)
+        assertEquals(2L, final.sent)
+        assertEquals(1L, final.received)
+        assertEquals(0L, final.estimatedDepth)
+        metrics.shutdown()
     }
 
     @Test

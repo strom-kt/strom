@@ -255,7 +255,8 @@ public data class ChannelSnapshot(
     val lastSentAt: Instant?,
     val lastReceivedAt: Instant?,
 ) {
-    public val estimatedDepth: Long get() = (sent - received).coerceIn(0L, capacity.toLong())
+    /** Exclude pending sends and items discarded after a successful send. */
+    public val estimatedDepth: Long get() = (outstanding - pendingSends).coerceIn(0L, capacity.toLong())
 }
 
 // Concurrent workers can publish their timestamps in a different order than they sampled them.
