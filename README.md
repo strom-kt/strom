@@ -1,5 +1,10 @@
 # Strom
 
+[![strom-core on Maven Central](https://img.shields.io/maven-central/v/io.github.strom-kt/strom-core?label=strom-core)](https://central.sonatype.com/artifact/io.github.strom-kt/strom-core)
+[![strom-micrometer on Maven Central](https://img.shields.io/maven-central/v/io.github.strom-kt/strom-micrometer?label=strom-micrometer)](https://central.sonatype.com/artifact/io.github.strom-kt/strom-micrometer)
+[![Build](https://github.com/strom-kt/strom/actions/workflows/build.yml/badge.svg)](https://github.com/strom-kt/strom/actions/workflows/build.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/strom-kt/strom/blob/main/LICENSE)
+
 Strom builds I/O pipelines from Kotlin coroutines. Connect stages with typed,
 bounded channels to form a directed acyclic graph (DAG). You choose the worker
 counts and buffer sizes. Strom runs the graph in your coroutine scope without
@@ -18,6 +23,24 @@ over maximum per-item throughput.
 - A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
 - An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.
 - Execution snapshots expose queue depths, pending operations, worker progress and the first failure Strom observed.
+
+## Installation
+
+Strom requires Java 17 or later. With Maven Central configured, add this to `build.gradle.kts`:
+
+```kotlin
+dependencies {
+    implementation("io.github.strom-kt:strom-core:0.1.0")
+}
+```
+
+For Micrometer metrics, use `strom-micrometer` instead. It includes `strom-core`.
+
+```kotlin
+dependencies {
+    implementation("io.github.strom-kt:strom-micrometer:0.1.0")
+}
+```
 
 ## 1. Example: Simple DAG with 2 stages and 1 channel
 
