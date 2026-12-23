@@ -84,10 +84,10 @@ class Monitor(private val run: DagExecution) : AutoCloseable {
             appendLine("Failure: ${it.path} ${it.exceptionType}: ${it.message}")
         }
         snapshot.cleanupFailures.first?.let {
-            appendLine("Cleanup failures: ${snapshot.cleanupFailures.count}, first: ${it.channelPath} ${it.exceptionType}: ${it.message}")
+            appendLine("Cleanup failures: ${snapshot.cleanupFailures.count}, first: ${it.path} ${it.exceptionType}: ${it.message}")
         }
         snapshot.cleanupFailures.fatal?.let {
-            appendLine("Fatal cleanup error: ${it.channelPath} ${it.exceptionType}: ${it.message}")
+            appendLine("Fatal cleanup error: ${it.path} ${it.exceptionType}: ${it.message}")
         }
         fun show(node: NodeSnapshot) {
             append("${node.path} ${node.status} workers=${node.activeWorkers}/${node.workers}")

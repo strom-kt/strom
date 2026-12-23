@@ -23,7 +23,7 @@ class UploadTest {
             val files = channel<Path>("files", 1)
             stage("results") {
                 val ready = to(files)
-                Stage {
+                work {
                     for (id in 1..3) {
                         val path = dir.resolve("part-$id")
                         path.writeText("result $id")
@@ -33,7 +33,7 @@ class UploadTest {
             }
             stage("errors") {
                 val ready = to(files)
-                Stage {
+                work {
                     releaseWriter.await()
                     val path = dir.resolve("errors")
                     path.writeText("error report")
@@ -75,7 +75,7 @@ class UploadTest {
     }
 
     private class Upload(val files: Input<Path>, val upload: suspend (String) -> Unit) : Stage {
-        override suspend fun run() {
+        override suspend fun StageScope.initialize(): Work = work {
             for (file in files) {
                 try {
                     upload(file.readText())

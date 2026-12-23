@@ -18,7 +18,7 @@ over maximum per-item throughput.
 ## Execution guarantees
 
 - Before starting workers, Strom rejects cycles and channels without a producer or consumer. Even an acyclic graph can [deadlock when reading multiple inputs](strom-core/README.md#how-do-i-merge-inputs-safely).
-- Each execution creates fresh channels and calls each stage factory once. Workers of the same stage share the returned instance.
+- Each execution creates fresh channels. After validation, each stage initializes once before its workers start. [Worker cleanup finishes before stage cleanup](strom-core/README.md#stage-and-worker-cleanup).
 - Workers compete for items. Each delivered item goes to one consumer, even when several stages read from the same channel.
 - A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
 - An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.
@@ -26,7 +26,11 @@ over maximum per-item throughput.
 
 ## Installation
 
-Strom requires Java 17 or later. With Maven Central configured, add this to `build.gradle.kts`:
+This branch documents **0.2.0-SNAPSHOT**. For the published version, see the
+[0.1.0 examples](https://github.com/strom-kt/strom/tree/v0.1.0#readme). The reusable
+stage syntax in example 3 changes in 0.2.0.
+
+Strom requires Java 17 or later. To install the stable release from Maven Central, add this to `build.gradle.kts`:
 
 ```kotlin
 dependencies {
@@ -226,9 +230,11 @@ class ProductFetcher(private val client: ProductClient) {
         requests: Input<List<Int>>,
         products: Output<String>,
     ) = Stage {
-        for (ids in requests) {
-            for (name in client.fetch(ids)) {
-                products.send(name)
+        work {
+            for (ids in requests) {
+                for (name in client.fetch(ids)) {
+                    products.send(name)
+                }
             }
         }
     }
@@ -247,7 +253,7 @@ stage("fetch", workers = 2) {
 ```
 
 You can name the method anything you like. `downloadProductNames` returns a fresh
-`Stage` during wiring. Both workers share it. The singleton client must support concurrent calls across runs.
+`Stage` during wiring. Each worker runs the `work` block. The singleton client must support concurrent calls across runs.
 Without Spring, construct `ProductFetcher(client)` directly.
 
 ## 4. Example: Monitoring concurrent runs with strom-micrometer

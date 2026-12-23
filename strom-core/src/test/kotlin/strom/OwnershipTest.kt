@@ -25,7 +25,7 @@ class OwnershipTest {
                     if (it == 2) throw InternalError("suspended release")
                 }
                 stage("produce") { Generate(1..2, to(items)) }
-                stage("wait") { from(items); Stage { awaitCancellation() } }
+                stage("wait") { from(items); work { awaitCancellation() } }
             }.start(this)
             testScheduler.runCurrent()
             assertEquals(1, execution.snapshot().channel("items").pendingSends)
@@ -36,7 +36,7 @@ class OwnershipTest {
             assertEquals(Status.FAILED, execution.snapshot().root.status)
             assertEquals(0L, execution.snapshot().cleanupFailures.count)
             val fatal = assertNotNull(execution.snapshot().cleanupFailures.fatal)
-            assertEquals("export/items", fatal.channelPath)
+            assertEquals("export/items", fatal.path)
             assertEquals(InternalError::class.java.name, fatal.exceptionType)
             assertEquals(failure.message, fatal.message)
         }
@@ -53,11 +53,11 @@ class OwnershipTest {
             }
             stage("produce") {
                 val output = to(items)
-                Stage { for (item in 1..3) withTimeoutOrNull(10) { output.send(item) } }
+                work { for (item in 1..3) withTimeoutOrNull(10) { output.send(item) } }
             }
             stage("wait") {
                 val input = from(items)
-                Stage { delay(100); for (item in input) error("unexpected $item") }
+                work { delay(100); for (item in input) error("unexpected $item") }
             }
         }
         val failure = assertFailsWith<InternalError> { pipeline.run(registry) }
@@ -86,7 +86,7 @@ class OwnershipTest {
                 stage("produce") { Generate(1..1, to(items)) }
                 stage("wait") {
                     val input = from(items)
-                    Stage {
+                    work {
                         if (reserve) assertTrue(input.iterator().hasNext())
                         awaitCancellation()
                     }
@@ -114,7 +114,7 @@ class OwnershipTest {
             stage("wait") {
                 val input = from(a)
                 from(b)
-                Stage {
+                work {
                     repeat(2) { assertTrue(input.iterator().hasNext()) }
                     awaitCancellation()
                 }
@@ -130,7 +130,7 @@ class OwnershipTest {
         assertEquals(Status.CANCELLED, snapshot.root.status)
         assertEquals(4L, snapshot.cleanupFailures.count)
         val first = assertNotNull(snapshot.cleanupFailures.first)
-        assertEquals("export/a", first.channelPath)
+        assertEquals("export/a", first.path)
         assertEquals(IOException::class.java.name, first.exceptionType)
         assertEquals("release failed", first.message)
     }
@@ -142,11 +142,11 @@ class OwnershipTest {
                 val items = channel<Int>("items", capacity = 0) { error("release $it") }
                 stage("produce") {
                     val output = to(items)
-                    Stage { withTimeoutOrNull(10) { output.send(1) } }
+                    work { withTimeoutOrNull(10) { output.send(1) } }
                 }
                 stage("consume") {
                     val input = from(items)
-                    Stage { delay(20); for (item in input) error("unexpected $item") }
+                    work { delay(20); for (item in input) error("unexpected $item") }
                 }
             }
         }.start(this)
@@ -155,7 +155,7 @@ class OwnershipTest {
         assertEquals(Status.COMPLETED, snapshot.root.status)
         assertNull(snapshot.firstFailure)
         assertEquals(1L, snapshot.cleanupFailures.count)
-        assertEquals("export/nested/items", snapshot.cleanupFailures.first?.channelPath)
+        assertEquals("export/nested/items", snapshot.cleanupFailures.first?.path)
     }
 
     @Test
@@ -167,7 +167,7 @@ class OwnershipTest {
             stage("produce") { Generate(1..4, to(items)) }
             stage("consume") {
                 val input = from(items)
-                Stage {
+                work {
                     for (item in input) {
                         taken.add(item)
                         awaitCancellation()
@@ -193,7 +193,7 @@ class OwnershipTest {
             stage("produce") { Generate(1..3, to(items)) }
             stage("peek") {
                 val input = from(items)
-                Stage {
+                work {
                     val iterator = input.iterator()
                     assertTrue(iterator.hasNext())
                     assertTrue(iterator.hasNext())
@@ -215,14 +215,14 @@ class OwnershipTest {
             }
             stage("produce") {
                 val output = to(items)
-                Stage {
+                work {
                     delay(10)
                     output.send(42)
                 }
             }
             stage("retire") {
                 from(items)
-                Stage {}
+                work {}
             }
         }
         supervisorScope {

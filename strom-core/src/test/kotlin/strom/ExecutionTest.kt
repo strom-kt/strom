@@ -77,7 +77,7 @@ class ExecutionTest {
     fun `a worker timeout fails the stage and preserves the timeout cause`() = runTest {
         val pipeline = dag("export") {
             dag("resolve") {
-                stage("fetch") { Stage { withTimeout(10) { awaitCancellation() } } }
+                stage("fetch") { work { withTimeout(10) { awaitCancellation() } } }
             }
         }
         supervisorScope {
@@ -100,7 +100,7 @@ class ExecutionTest {
             stage("produce") { Generate(listOf(1), to(items)) }
             stage("fetch") {
                 val input = from(items)
-                Stage {
+                work {
                     coroutineScope {
                         async {
                             for (item in input) withTimeout(10) { delay(100) }
@@ -131,7 +131,7 @@ class ExecutionTest {
             stage("produce") { Generate(1..10, to(queue)) }
             stage("takeOne") {
                 val input = from(queue)
-                Stage {
+                work {
                     delay(10)
                     for (item in input) break
                 }
@@ -156,7 +156,7 @@ class ExecutionTest {
             val queue = channel<Int>("items", 1)
             stage("produce") {
                 val output = to(queue)
-                Stage {
+                work {
                     output.send(1)
                     delay(10)
                     if (sendAgain) output.send(2)
@@ -164,7 +164,7 @@ class ExecutionTest {
             }
             stage("takeOne") {
                 val input = from(queue)
-                Stage { for (item in input) break }
+                work { for (item in input) break }
             }
         }
         pipeline(false).run()
@@ -186,7 +186,7 @@ class ExecutionTest {
             stage("read") { Generate(1..3, to(queue)) }
             stage("write") {
                 val input = from(queue)
-                Stage {
+                work {
                     release.await()
                     for (value in input) values.add(value)
                 }
@@ -230,11 +230,11 @@ class ExecutionTest {
             dag("process") {
                 stage("fail") {
                     val input = from(queue)
-                    Stage { for (value in input) error("bad $value") }
+                    work { for (value in input) error("bad $value") }
                 }
             }
         }
-        val good = dag("healthy") { stage("wait") { Stage { release.await() } } }
+        val good = dag("healthy") { stage("wait") { work { release.await() } } }
         supervisorScope {
             val sibling = good.start(this)
             val failed = bad.start(this)
@@ -254,7 +254,7 @@ class ExecutionTest {
         lateinit var execution: DagExecution
         val parent = launch {
             execution = dag("outer") {
-                dag("inner") { stage("wait", workers = 3) { Stage { awaitCancellation() } } }
+                dag("inner") { stage("wait", workers = 3) { work { awaitCancellation() } } }
             }.start(this)
         }
         testScheduler.runCurrent()
@@ -276,7 +276,7 @@ class ExecutionTest {
             stage("split") {
                 val a = to(left)
                 val b = to(right)
-                Stage {
+                work {
                     b.send(2)
                     a.send(1)
                 }
@@ -284,7 +284,7 @@ class ExecutionTest {
             stage("merge") {
                 val inputs = listOf(from(left), from(right))
                 val output = to(merged)
-                Stage {
+                work {
                     coroutineScope {
                         inputs.map { input ->
                             async { for (item in input) output.send(item) }
@@ -308,7 +308,7 @@ class ExecutionTest {
             stage("forward", workers = 8) {
                 val source = from(input)
                 val target = to(output)
-                Stage { for (item in source) target.send(item) }
+                work { for (item in source) target.send(item) }
             }
             stage("store") { Collect(from(output), values) }
         }
@@ -377,8 +377,8 @@ class ExecutionTest {
         val cycle = dag("cycle") {
             val a = channel<Int>("a")
             val b = channel<Int>("b")
-            stage("one") { from(a); to(b); Stage { error("started") } }
-            stage("two") { from(b); to(a); Stage { error("started") } }
+            stage("one") { from(a); to(b); work { error("started") } }
+            stage("two") { from(b); to(a); work { error("started") } }
         }
         assertFailsWith<IllegalArgumentException> { cycle.start(this) }
         val dangling = dag("dangling") {

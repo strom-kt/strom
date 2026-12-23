@@ -44,7 +44,7 @@ class PipelineTest {
             stage("generate") { Generate(1..100, to(requests)) }
             stage("gpu") {
                 val input = from(requests)
-                Stage {
+                work {
                     for (id in input) {
                         gpu.add(id)
                         gpuBusy.complete(Unit)
@@ -54,7 +54,7 @@ class PipelineTest {
             }
             stage("cpu") {
                 val input = from(requests)
-                Stage {
+                work {
                     gpuBusy.await()
                     for (id in input) cpu.add(id)
                 }
@@ -83,7 +83,7 @@ class PipelineTest {
                 stage("fetch") {
                     val input = from(requests)
                     val output = to(resolved)
-                    Stage {
+                    work {
                         for (batch in input) {
                             batches.add(batch)
                             if (batch.size < 3) {
@@ -126,7 +126,7 @@ class PipelineTest {
             stage("read") {
                 val output = to(ids)
                 val error = to(errors)
-                Stage {
+                work {
                     for (id in 1..6) {
                         if (id == 2) error.send(Failure("read", id)) else output.send(id)
                     }
@@ -135,7 +135,7 @@ class PipelineTest {
             stage("check", workers = 2) {
                 val input = from(ids)
                 val error = to(errors)
-                Stage {
+                work {
                     for (id in input) {
                         if (id % 3 == 0) error.send(Failure("check", id)) else accepted.add(id)
                     }
@@ -154,7 +154,7 @@ class PipelineTest {
         val hits: Output<String>,
         val misses: Output<Int>,
     ) : Stage {
-        override suspend fun run() {
+        override suspend fun StageScope.initialize(): Work = work {
             for (id in ids) {
                 if (id % 2 == 0) hits.send("cached:$id") else misses.send(id)
             }
@@ -163,13 +163,13 @@ class PipelineTest {
 }
 
 internal class Generate<T>(val values: Iterable<T>, val output: Output<T>) : Stage {
-    override suspend fun run() {
+    override suspend fun StageScope.initialize(): Work = work {
         for (value in values) output.send(value)
     }
 }
 
 internal class Collect<T>(val input: Input<T>, val values: MutableList<T>) : Stage {
-    override suspend fun run() {
+    override suspend fun StageScope.initialize(): Work = work {
         for (value in input) values.add(value)
     }
 }

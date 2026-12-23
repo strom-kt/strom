@@ -21,7 +21,6 @@ import strom.ExecutionSnapshot
 import strom.NodeSnapshot
 import strom.Operation
 import strom.PendingOperation
-import strom.Stage
 import strom.Status
 import strom.SubscriptionOverflowException
 import strom.WorkerSnapshot
@@ -45,11 +44,11 @@ class StromMetricsTest {
             val queue = channel<Int>("items", 1)
             stage("source") {
                 val output = to(queue)
-                Stage { repeat(count) { output.send(it) } }
+                work { repeat(count) { output.send(it) } }
             }
             stage("sink") {
                 val input = from(queue)
-                Stage { gate.await(); for (item in input) Unit }
+                work { gate.await(); for (item in input) Unit }
             }
         }
     }
@@ -138,10 +137,10 @@ class StromMetricsTest {
             dag("resolve") {
                 stage("fetch") {
                     val output = to(q)
-                    Stage { output.send(1); output.send(2); error("request failed") }
+                    work { output.send(1); output.send(2); error("request failed") }
                 }
             }
-            stage("sink") { from(q); Stage { awaitCancellation() } }
+            stage("sink") { from(q); work { awaitCancellation() } }
         }
         val failure = assertFailsWith<DagExecutionException> { failing.run(registry) }
         assertEquals("request failed", failure.cause?.message)
@@ -159,10 +158,10 @@ class StromMetricsTest {
         val metrics = StromMetrics(registry, meters, this)
         val execution = dag("export") {
             val queue = channel<Int>("requests", 0)
-            stage("source") { to(queue); Stage { awaitCancellation() } }
+            stage("source") { to(queue); work { awaitCancellation() } }
             stage("sink", workers = 3) {
                 val input = from(queue)
-                Stage { for (item in input) Unit }
+                work { for (item in input) Unit }
             }
         }.start(this, registry)
         testScheduler.runCurrent()

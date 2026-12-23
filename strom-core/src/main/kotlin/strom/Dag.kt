@@ -8,10 +8,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-public fun interface Stage {
-    public suspend fun run()
-}
-
 public fun dag(name: String, build: DagBuilder.() -> Unit): Dag = Dag(name, build)
 
 public class Dag internal constructor(public val name: String, private val build: DagBuilder.() -> Unit) {
@@ -48,14 +44,15 @@ public class Dag internal constructor(public val name: String, private val build
         val job = scope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
             started = true
             val primary = try {
-                root.execute(report)
+                report.execute(root)
                 null
             } catch (failure: Throwable) {
                 abort()
-                failure
+                // A concurrent failure can reach the parent before the first worker signals it.
+                report.firstFailure.get()?.cause ?: failure
             }
             val fatal = report.fatalCleanup.get()
-            if (fatal != null) root.failCleanup()
+            if (fatal != null || (primary != null && primary !is CancellationException)) root.markFailed()
             // Publish before the failed child cancels its parent, even if nobody awaits it.
             if (primary != null || fatal != null) publish()
             if (fatal != null) {
@@ -108,7 +105,7 @@ public class DagBuilder internal constructor(
         return Connection(path, capacity, onUndelivered, report).also { channels.add(it) }
     }
 
-    /** Called once per execution. All workers share the returned stage. */
+    /** Wire ports synchronously. The returned [Stage] initializes only after graph validation. */
     public fun stage(name: String, workers: Int = 1, factory: StageBuilder.() -> Stage) {
         require(workers > 0) { "Stage $name needs at least one worker" }
         val node = parent.add(name, workers)
@@ -127,7 +124,7 @@ public class StageBuilder internal constructor(
     private val channels: List<Connection<*>>,
 ) {
     /** Returns a stage whose block runs once per worker after graph validation. */
-    public fun work(block: suspend () -> Unit): Stage = Stage { block() }
+    public fun work(block: suspend WorkerScope.() -> Unit): Stage = Stage { work(block) }
 
     public fun <T> from(channel: Connection<T>): Input<T> {
         checkPort(channel)

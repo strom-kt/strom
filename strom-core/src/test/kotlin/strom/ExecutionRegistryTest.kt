@@ -40,7 +40,7 @@ class ExecutionRegistryTest {
     @Test
     fun `parallel executions are visible independently with retention disabled`() = runTest {
         val registry = ExecutionRegistry(retention = Duration.ZERO)
-        val pipeline = dag("export") { stage("fetch") { Stage { awaitCancellation() } } }
+        val pipeline = dag("export") { stage("fetch") { work { awaitCancellation() } } }
         val a = pipeline.start(this, registry)
         val b = pipeline.start(this, registry)
         testScheduler.runCurrent()
@@ -70,7 +70,7 @@ class ExecutionRegistryTest {
     fun `run queues failure before propagating it even without history`() = runTest {
         val registry = ExecutionRegistry(Duration.ZERO)
         val alerts = registry.subscribe("alerts")
-        val pipeline = dag("export") { stage("fetch") { Stage { error("fetch failed") } } }
+        val pipeline = dag("export") { stage("fetch") { work { error("fetch failed") } } }
         withContext(Dispatchers.Default) {
             val failure = assertFailsWith<DagExecutionException> { pipeline.run(registry) }
             alerts.close()
@@ -102,7 +102,7 @@ class ExecutionRegistryTest {
     fun `history evicts oldest first and expires at the retention boundary`() = runTest {
         val clock = TestTimeSource()
         val registry = ExecutionRegistry(5.seconds, 2, clock)
-        val pipeline = dag("fast") { stage("done") { Stage {} } }
+        val pipeline = dag("fast") { stage("done") { work {} } }
         val runs = List(3) {
             clock += 1.seconds
             pipeline.start(this, registry).also { it.await() }
@@ -119,7 +119,7 @@ class ExecutionRegistryTest {
     @Test
     fun `subscriptions share snapshots without replay and close independently`() = runTest {
         val registry = ExecutionRegistry()
-        val pipeline = dag("fast") { stage("done") { Stage {} } }
+        val pipeline = dag("fast") { stage("done") { work {} } }
         pipeline.run(registry)
         val first = registry.subscribe("one")
         val second = registry.subscribe("two")
@@ -224,10 +224,10 @@ class ExecutionRegistryTest {
                 dag("inner") {
                     stage("source") {
                         val output = to(q)
-                        Stage { output.send(1); error("failed") }
+                        work { output.send(1); error("failed") }
                     }
                 }
-                stage("sink") { from(q); Stage { awaitCancellation() } }
+                stage("sink") { from(q); work { awaitCancellation() } }
             }.start(this, registry)
             val failure = assertFailsWith<DagExecutionException> { run.await() }
             assertSame(failure.snapshot, registry.snapshot(run.id))
@@ -250,7 +250,7 @@ class ExecutionRegistryTest {
         val registry = ExecutionRegistry()
         val snapshots = registry.subscribe("cancelled")
         val scope = CoroutineScope(Job().apply { cancel() })
-        val run = dag("test") { stage("never") { Stage { error("unexpected") } } }.start(scope, registry)
+        val run = dag("test") { stage("never") { work { error("unexpected") } } }.start(scope, registry)
         assertFailsWith<CancellationException> { run.await() }
         assertTrue(registry.runningSnapshots().isEmpty())
         snapshots.close()
@@ -262,7 +262,7 @@ class ExecutionRegistryTest {
         val registry = ExecutionRegistry()
         val events = registry.subscribe("metrics", capacity = 100)
         val gate = CompletableDeferred<Unit>()
-        val pipeline = dag("fast") { stage("wait") { Stage { gate.await() } } }
+        val pipeline = dag("fast") { stage("wait") { work { gate.await() } } }
         withContext(Dispatchers.Default) {
             val runs = List(100) { pipeline.start(this, registry) }
             gate.complete(Unit)

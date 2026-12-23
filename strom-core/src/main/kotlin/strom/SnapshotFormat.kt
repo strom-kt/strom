@@ -60,7 +60,7 @@ public fun ExecutionSnapshot.format(): String = buildString {
     }
     firstFailure?.let { failure("First failure", it.path, it.exceptionType, it.message) }
     cleanupFailures.first?.let {
-        failure("Cleanup failures: ${cleanupFailures.count} (first)", it.channelPath, it.exceptionType, it.message)
+        failure("Cleanup failures: ${cleanupFailures.count} (first)", it.path, it.exceptionType, it.message)
     }
-    cleanupFailures.fatal?.let { failure("Fatal cleanup error", it.channelPath, it.exceptionType, it.message) }
+    cleanupFailures.fatal?.let { failure("Fatal cleanup error", it.path, it.exceptionType, it.message) }
 }

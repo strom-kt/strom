@@ -93,67 +93,77 @@ class Export(
     }
 
     private fun readFiles(lines: Output<Line>) = Stage {
-        for (file in inputs) {
-            file.bufferedReader().use { reader ->
-                var number = 0
-                while (true) {
-                    val text = reader.readLine() ?: break
-                    lines.send(Line("${file.name}:${++number}", text))
+        work {
+            for (file in inputs) {
+                file.bufferedReader().use { reader ->
+                    var number = 0
+                    while (true) {
+                        val text = reader.readLine() ?: break
+                        lines.send(Line("${file.name}:${++number}", text))
+                    }
                 }
             }
         }
     }
 
     private fun parse(lines: Input<Line>, requests: Output<Request>, errors: Output<String>) = Stage {
-        for (line in lines) {
-            val id = line.text.toIntOrNull()
-            if (id == null || id <= 0) {
-                errors.send("${line.source} parse: invalid ID ${line.text}")
-            } else {
-                requests.send(Request(line.source, id))
+        work {
+            for (line in lines) {
+                val id = line.text.toIntOrNull()
+                if (id == null || id <= 0) {
+                    errors.send("${line.source} parse: invalid ID ${line.text}")
+                } else {
+                    requests.send(Request(line.source, id))
+                }
             }
         }
     }
 
     private fun lookup(requests: Input<Request>, hits: Output<Product>, misses: Output<Request>) = Stage {
-        for (request in requests) {
-            val name = cache[request.id]
-            if (name == null) {
-                misses.send(request)
-            } else {
-                hits.send(Product(request.id, name))
+        work {
+            for (request in requests) {
+                val name = cache[request.id]
+                if (name == null) {
+                    misses.send(request)
+                } else {
+                    hits.send(Product(request.id, name))
+                }
             }
         }
     }
 
     private fun partition(products: Input<Product>, workspace: Path, files: Output<Path>) = Stage {
-        val rows = mutableListOf<String>()
-        var part = 0
-        suspend fun flush() {
-            val file = workspace.resolve("part-${++part}.tsv")
-            file.writeLines(rows)
-            rows.clear()
-            files.send(file)
-        }
-        for (product in products) {
-            rows.add("${product.id}\t${product.name}")
-            if (rows.size == 5) {
+        work {
+            val rows = mutableListOf<String>()
+            var part = 0
+            suspend fun flush() {
+                val file = workspace.resolve("part-${++part}.tsv")
+                file.writeLines(rows)
+                rows.clear()
+                files.send(file)
+            }
+            for (product in products) {
+                rows.add("${product.id}\t${product.name}")
+                if (rows.size == 5) {
+                    flush()
+                }
+            }
+            if (rows.isNotEmpty()) {
                 flush()
             }
-        }
-        if (rows.isNotEmpty()) {
-            flush()
         }
     }
 
     private fun report(errors: Input<String>, workspace: Path, files: Output<Path>) = Stage {
-        val file = workspace.resolve("errors.log")
-        file.bufferedWriter().use { writer ->
-            for (error in errors) {
-                writer.appendLine(error)
+        work {
+            val file = workspace.resolve("errors.log")
+            file.bufferedWriter().use { writer ->
+                for (error in errors) {
+                    writer.appendLine(error)
+                }
             }
+            files.send(file)
         }
-        files.send(file)
     }
 }
 
@@ -163,14 +173,16 @@ class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>)
         products: Output<Product>,
         errors: Output<String>,
     ) = Stage {
-        for (batch in batches) {
-            val names = fetch(batch.map(Request::id))
-            for (request in batch) {
-                val name = names[request.id]
-                if (name == null) {
-                    errors.send("${request.source} fetch: unknown ID ${request.id}")
-                } else {
-                    products.send(Product(request.id, name))
+        work {
+            for (batch in batches) {
+                val names = fetch(batch.map(Request::id))
+                for (request in batch) {
+                    val name = names[request.id]
+                    if (name == null) {
+                        errors.send("${request.source} fetch: unknown ID ${request.id}")
+                    } else {
+                        products.send(Product(request.id, name))
+                    }
                 }
             }
         }

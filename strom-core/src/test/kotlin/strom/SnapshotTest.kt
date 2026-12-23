@@ -20,12 +20,12 @@ class SnapshotTest {
             val items = channel<Int>("items", 1)
             stage("source") {
                 val output = to(items)
-                Stage { start.await(); output.send(1); output.send(2) }
+                work { start.await(); output.send(1); output.send(2) }
             }
             dag("nested") {
                 stage("sink") {
                     val input = from(items)
-                    Stage { for (item in input) drain.await() }
+                    work { for (item in input) drain.await() }
                 }
             }
         }.start(this)
@@ -78,7 +78,7 @@ class SnapshotTest {
             stage("wait") {
                 from(blocked)
                 from(buffered)
-                Stage { awaitCancellation() }
+                work { awaitCancellation() }
             }
         }.start(this)
         testScheduler.runCurrent()

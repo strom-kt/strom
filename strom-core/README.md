@@ -3,16 +3,28 @@
 This guide covers [Strom](../README.md) stages, channel ownership and execution
 snapshots. For aggregated metrics, see [strom-micrometer](../strom-micrometer/README.md).
 
+**Migrating from [0.1.0](https://github.com/strom-kt/strom/blob/v0.1.0/strom-core/README.md) to 0.2.0:**
+Recompile all consumers. The stage API and `Batch` constructor changed, even for
+callers whose source still compiles. Inline `stage` blocks that return `work` stay the same.
+
+- Check **every** `Stage { … }`. Move the old worker body into `work`. Calls like
+  `awaitCancellation()` and `error()` still compile directly inside `Stage` because
+  they return `Nothing`, but now run once during initialization, before any worker starts.
+- Classes implementing `Stage` now override `StageScope.initialize()` instead of `run()`.
+- Use `CleanupFailure.path` instead of `channelPath`. Cleanup can now fail in a stage or worker too.
+
 ## Define a pipeline
 
 ```kotlin
 import strom.Input
 import strom.Output
 import strom.Stage
+import strom.StageScope
+import strom.Work
 import strom.dag
 
 class Square(private val numbers: Input<Int>, private val squares: Output<Int>) : Stage {
-    override suspend fun run() {
+    override suspend fun StageScope.initialize(): Work = work {
         for (n in numbers) {
             squares.send(n * n)
         }
@@ -47,8 +59,13 @@ val squares = dag("squares") {
 `stage` registers a named step and returns `Unit`. Each start calls its block
 once to wire ports with `from` and `to`. The block returns a `Stage`, either
 through inline `work { … }` or a class like `Square`. After graph validation,
-each worker calls `run()` on that same instance. Keep worker-local state inside
+Strom initializes the stage once, then each worker runs `work`. Keep worker-local state inside
 the worker body and synchronize access to shared mutable state. Output order can change.
+
+Only the returned value runs. Make the reusable stage the last expression in
+`stage`, as with `Square` above. Calling its factory inside `work` creates a stage
+and discards it. Likewise, return one `work` block from `Stage`; earlier `work`
+blocks do not register additional workers.
 
 `channel<Int>("numbers")` declares a `Connection<Int>` backed by a fresh queue
 for each execution. A stage accesses the queue through a port: `from(numbersChannel)`
@@ -155,14 +172,16 @@ class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>)
         products: Output<Product>,
         errors: Output<String>,
     ) = Stage {
-        for (batch in batches) {
-            val names = fetch(batch.map(Request::id))
-            for (request in batch) {
-                val name = names[request.id]
-                if (name == null) {
-                    errors.send("${request.source} fetch: unknown ID ${request.id}")
-                } else {
-                    products.send(Product(request.id, name))
+        work {
+            for (batch in batches) {
+                val names = fetch(batch.map(Request::id))
+                for (request in batch) {
+                    val name = names[request.id]
+                    if (name == null) {
+                        errors.send("${request.source} fetch: unknown ID ${request.id}")
+                    } else {
+                        products.send(Product(request.id, name))
+                    }
                 }
             }
         }
@@ -183,9 +202,53 @@ stage("fetch", workers = 2) {
 ```
 
 `downloadProductNames` creates a fresh `Stage` during wiring. You choose the method
-name. The two workers start fetching only when Strom calls `Stage.run()`.
+name. The two workers start fetching only when they enter `work`.
 Keep execution-specific channels in the returned `Stage`.
 If you share a component across runs, its dependencies must support concurrent calls.
+
+## Stage and worker cleanup
+
+Wire ports in `stage`. Open shared resources in `Stage`, which runs only after
+validation. Open worker-local resources in `work`. Here four workers share one
+client, but each borrows its own buffer:
+
+```kotlin
+stage("fetch", workers = 4) {
+    val requests = from(requestsChannel)
+    val products = to(productsChannel)
+    Stage {
+        val client = createClient()
+        onCleanup {
+            client.close()
+        }
+        work {
+            val buffer = pool.acquire()
+            onCleanup {
+                pool.release(buffer)
+            }
+            for (request in requests) {
+                products.send(client.fetch(request, buffer))
+            }
+        }
+    }
+}
+```
+
+Register cleanup immediately after acquisition. Each worker releases its buffer
+when it exits. The stage closes the client once all its workers finish cleanup.
+If initialization fails, Strom still runs the callbacks registered so far.
+Without shared setup, return `work` directly from `stage`.
+
+Stage cleanup waits only for that stage's workers. Downstream consumers and
+`onUndelivered` callbacks may still need resources held by queued items. If you
+send pooled buffers downstream, keep the pool open outside the stage until the
+whole execution finishes, for example with a `finally` around `pipeline.run()`.
+
+Within each scope, callbacks run in reverse registration order on success,
+failure and cancellation. They can suspend and run under `NonCancellable`.
+Bound slow operations with a timeout: the execution waits for cleanup before
+publishing its final snapshot. A thrown callback never skips the next one.
+See [cleanup diagnostics](#who-releases-a-resource) for how Strom reports failures.
 
 ## What does Strom own?
 
@@ -288,28 +351,36 @@ The producer must not release the item in a catch block: a consumer may have
 already taken it. The consumer owns the item once `next()` returns, including
 inside a `for` loop. Release it in `finally` or transfer it to another queue.
 
-Use `Batch` for values that need no individual cleanup. If cancellation interrupts
-a partial batch, the worker has already taken those items but hasn't sent them
-downstream. Neither channel's `onUndelivered` callback runs for those items.
+`Batch` flushes partial batches when input closes normally. On failure or cancellation,
+its worker cleanup calls `onDiscard` for each item still in its buffer. Once a send
+starts, the output channel owns the entire batch. For pooled buffers, cover all
+three places where an item can be discarded:
 
 ```kotlin
 val buffersChannel = channel<Buffer>("buffers", capacity = 16, onUndelivered = pool::release)
+val batchesChannel = channel<List<Buffer>>("batches") { batch ->
+    batch.forEach(pool::release)
+}
+stage("batch") {
+    Batch(from(buffersChannel), to(batchesChannel), size = 8, onDiscard = pool::release)
+}
 ```
 
 Strom calls `onUndelivered` for discarded items, including rejected sends,
 cancelled pending sends that never reached a consumer, and items reserved by
 `hasNext()` but never taken. The callback runs synchronously and may run on
 different threads. Keep it fast, thread-safe, non-blocking and non-throwing.
-If a callback throws an `Exception`, Strom continues releasing other items and
-queues. Inspect
+If `onUndelivered` or `onCleanup` throws an `Exception`, Strom continues with
+the remaining callbacks. `Batch` attempts every discard and reports failures
+from one worker's buffer as one cleanup failure. Inspect
 `execution.snapshot().cleanupFailures.count` and `.first` for the total and the first
-error's channel path, exception type, message and time. Strom does not retry
+error's channel, stage or worker path, exception type, message and time. Strom does not retry
 releases or change the execution outcome. A handled send timeout can therefore
 leave cleanup errors even on a successful run. The snapshot returned by `run()`
 or `await()` includes these diagnostics.
 
-`cleanupFailures.fatal` describes the first JVM `Error` from an undelivered-item
-callback. It includes the channel path, type, message and time without changing
+`cleanupFailures.fatal` describes the first JVM `Error` from a cleanup
+callback. It includes the path, type, message and time without changing
 the ordinary exception count or `firstFailure`. Strom rethrows the error after
 cleanup, even for a cancelled send. If the stage already
 failed with a non-cancellation exception, that exception stays primary and
@@ -334,7 +405,7 @@ error. The inner `DagExecutionException` retains its own snapshot in the cause c
 
 Kotlin propagates failures and cancels sibling coroutines. Strom records the
 first failure it observes in `snapshot.firstFailure`. This can be an
-exception that escapes your `Stage.run()` or a graph violation that Strom detects.
+exception from initialization or `work`, or a graph violation that Strom detects.
 Exceptions your stage handles internally never reach Strom.
 
 The snapshot includes the original exception type, message and time. Later
@@ -343,8 +414,8 @@ cancellation leave `firstFailure` null.
 
 Worker paths such as `export/resolve/fetch/worker-2` are stable across runs.
 Strom prefixes each `CoroutineName` with the execution UUID, so the full name
-is `"${execution.id}/${failure.path}"`. Workers are numbered from 1. If Strom detects
-an abandoned queue after the workers return, `worker` is null and `path` names
+is `"${execution.id}/${failure.path}"`. Workers are numbered from 1. If initialization fails
+or Strom detects an abandoned queue after the workers return, `worker` is null and `path` names
 the stage. Concurrent failures can race; the first recorded failure is a starting
 point for investigation, not a guarantee of chronological order.
 
@@ -395,7 +466,7 @@ child name at a time. Micrometer uses `dag=catalog` and root-relative tags
 such as `channel=resolve/misses` and `stage=resolve/fetch`.
 
 For a stage with parallel workers, inspect `root.child("square").workerSnapshots`.
-Each entry describes one invocation of `Stage.run()`, including its path, status,
+Each entry describes one invocation of `work`, including its path, status,
 start and finish times, transfer counters and `lastProgressAt`. A healthy peer
 can keep the stage moving while another worker stalls. Check `pendingOperations`
 for the channel path, direction and start time of each in-flight send or read.
@@ -448,7 +519,7 @@ val reader = applicationScope.launch {
                 println("${snapshot.id} failed at ${it.path}: ${it.message}")
             }
             snapshot.cleanupFailures.fatal?.let {
-                println("${snapshot.id} cleanup failed at ${it.channelPath}: ${it.message}")
+                println("${snapshot.id} cleanup failed at ${it.path}: ${it.message}")
             }
         }
     } catch (failure: SubscriptionOverflowException) {

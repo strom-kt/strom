@@ -35,24 +35,25 @@ internal class Worker(private val stagePath: String, private val number: Int) : 
     private var emitted = 0L
     private val pending = mutableListOf<PendingOperation>()
 
-    suspend fun execute(stage: Stage, report: ExecutionReport) {
+    suspend fun execute(work: Work, report: ExecutionReport) {
         synchronized(this) {
             startedAt = Instant.now()
             status = Status.RUNNING
         }
         var outcome = Status.COMPLETED
+        val scope = WorkerScope()
         try {
-            stage.run()
+            work.block(scope)
         } catch (cause: Throwable) {
             if (cause is CancellationException && !currentCoroutineContext().isActive) {
                 outcome = Status.CANCELLED
                 throw cause
             }
             outcome = Status.FAILED
-            report.record(stagePath, number, cause)
-            if (cause is CancellationException) throw StageExecutionException(stagePath, cause)
-            throw cause
+            throw report.record(stagePath, number, cause)
         } finally {
+            scope.cleanup(path, report)
+            if (outcome == Status.COMPLETED && !currentCoroutineContext().isActive) outcome = Status.CANCELLED
             synchronized(this) {
                 finishedAt = Instant.now()
                 status = outcome

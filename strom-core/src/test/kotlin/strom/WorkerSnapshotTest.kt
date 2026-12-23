@@ -22,12 +22,12 @@ class WorkerSnapshotTest {
             stage("lookup") {
                 val hit = to(hits)
                 val miss = to(misses)
-                Stage { miss.send(1); miss.send(2); hit.send(3) }
+                work { miss.send(1); miss.send(2); hit.send(3) }
             }
             stage("merge") {
                 val first = from(hits)
                 val second = from(misses)
-                Stage {
+                work {
                     for (item in first) Unit
                     for (item in second) Unit
                 }
@@ -63,11 +63,11 @@ class WorkerSnapshotTest {
             val channels = listOf(channel<Int>("hits"), channel<Int>("misses"))
             stage("lookup") {
                 val outputs = channels.map { to(it) }
-                Stage { ready.await(); outputs.forEach { it.send(1) } }
+                work { ready.await(); outputs.forEach { it.send(1) } }
             }
             stage("merge") {
                 val inputs = channels.map { from(it) }
-                Stage {
+                work {
                     coroutineScope { inputs.map { async { for (item in it) Unit } }.awaitAll() }
                 }
             }
@@ -91,7 +91,7 @@ class WorkerSnapshotTest {
             stage("produce") { Generate(1..5, to(items)) }
             stage("fetch", workers = 2) {
                 val input = from(items)
-                Stage { for (item in input) if (item == 1) awaitCancellation() }
+                work { for (item in input) if (item == 1) awaitCancellation() }
             }
         }.start(this)
         testScheduler.runCurrent()
