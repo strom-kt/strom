@@ -16,7 +16,7 @@ public class Dag internal constructor(public val name: String, private val build
         val root = Node(name)
         val channels = mutableListOf<Connection<*>>()
         val report = ExecutionReport()
-        DagBuilder(root, channels, report).apply(build)
+        DagBuilder(root, channels, report).wire(build)
         validate(channels)
         root.assignChannelOwners()
 
@@ -76,8 +76,20 @@ public class DagBuilder internal constructor(
     private val channels: MutableList<Connection<*>>,
     private val report: ExecutionReport,
 ) : CleanupScope() {
-    init {
+    private var wiring = false
+
+    internal fun wire(build: DagBuilder.() -> Unit) {
         parent.dagScope = this
+        wiring = true
+        try {
+            build()
+        } finally {
+            wiring = false
+        }
+    }
+
+    private fun checkWiring() {
+        check(wiring) { "Wiring has finished for ${parent.path}" }
     }
 
     /** onUndelivered runs synchronously in an arbitrary context. It must not block or throw. */
@@ -86,6 +98,7 @@ public class DagBuilder internal constructor(
         capacity: Int = 64,
         onUndelivered: ((T) -> Unit)? = null,
     ): Connection<T> {
+        checkWiring()
         require(name.isNotBlank() && '/' !in name) {
             "Invalid channel name '$name' in ${parent.path}: expected a nonblank name without '/'"
         }
@@ -100,6 +113,7 @@ public class DagBuilder internal constructor(
 
     /** Wire ports synchronously. The returned [Stage] initializes only after graph validation. */
     public fun stage(name: String, workers: Int = 1, factory: StageBuilder.() -> Stage) {
+        checkWiring()
         require(workers > 0) { "Stage $name needs at least one worker" }
         val node = parent.add(name, workers)
         node.operation = StageBuilder(node, channels).factory()
@@ -107,7 +121,8 @@ public class DagBuilder internal constructor(
 
     /** A nested DAG runs as part of its parent and shares its failure boundary. */
     public fun dag(name: String, build: DagBuilder.() -> Unit) {
-        DagBuilder(parent.add(name, 0), channels, report).apply(build)
+        checkWiring()
+        DagBuilder(parent.add(name, 0), channels, report).wire(build)
     }
 }
 

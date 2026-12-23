@@ -2,7 +2,9 @@ package strom
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -90,13 +92,34 @@ internal class ExecutionReport {
     val firstFailure = AtomicReference<Failure?>(null)
     val cleanupFailures = AtomicReference(CleanupFailures())
     private val failures = mutableListOf<Throwable>()
-    private val failedStages = mutableSetOf<String>()
+    private val failedPaths = mutableSetOf<String>()
     private val fatalCleanup = mutableListOf<Error>()
     private lateinit var execution: Job
 
     suspend fun execute(root: Node): Unit = coroutineScope {
         execution = coroutineContext.job
         root.execute(this@ExecutionReport)
+    }
+
+    // A normal completion handler runs after children finish. Signal the rest of the graph
+    // when this scope starts failing, before a child can wait for a sibling during cleanup.
+    @OptIn(InternalCoroutinesApi::class)
+    suspend fun runScope(path: String, worker: Int?, block: suspend CoroutineScope.() -> Unit) {
+        var reported: CancellationException? = null
+        try {
+            coroutineScope {
+                coroutineContext.job.invokeOnCompletion(onCancelling = true) { cause ->
+                    if (cause != null && cause !is CancellationException) {
+                        reported = record(path, worker, cause)
+                    }
+                }
+                block()
+            }
+        } catch (cause: Throwable) {
+            reported?.let { throw it }
+            if (cause is CancellationException && !currentCoroutineContext().isActive) throw cause
+            throw record(path, worker, cause)
+        }
     }
 
     fun recordCleanup(path: String, cause: Throwable) {
@@ -118,7 +141,7 @@ internal class ExecutionReport {
         val details = Failure(path, worker, failure.javaClass.name, failure.message, Instant.now())
         synchronized(this) {
             failures.add(propagated)
-            failedStages.add(path)
+            failedPaths.add(details.path)
             firstFailure.compareAndSet(null, details)
         }
         cancelExecution()
@@ -127,19 +150,22 @@ internal class ExecutionReport {
     }
 
     @Synchronized
-    fun failed(path: String): Boolean = failedStages.any { it == path || it.startsWith("$path/") }
+    fun failed(path: String): Boolean = failedPaths.any { it == path || it.startsWith("$path/") }
 
     fun cancelExecution() = execution.cancel()
 
     // Once cancellation starts, Kotlin may only propagate the first child to finish cleanup.
     fun outcome(boundary: Throwable?): Throwable? {
         if (boundary != null && boundary !is CancellationException) failures.add(boundary)
-        failures.addAll(fatalCleanup)
-        var primary = failures.firstOrNull() ?: return boundary
+        var primary = failures.firstOrNull() ?: fatalCleanup.firstOrNull() ?: return boundary
         for (other in failures) {
             if (primary.containsFailure(other)) continue
             // Kotlin may already have attached our first failure to the escaping exception.
             if (other.containsFailure(primary)) primary = other else primary.addSuppressed(other)
+        }
+        for (fatal in fatalCleanup) {
+            // A cleanup error wrapping the primary stays in diagnostics; suppressing it would form a cycle.
+            if (!primary.containsFailure(fatal) && !fatal.containsFailure(primary)) primary.addSuppressed(fatal)
         }
         return primary
     }
@@ -287,7 +313,7 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
     private suspend fun executeStage(stage: Stage, report: ExecutionReport) {
         val scope = StageScope()
         try {
-            coroutineScope {
+            report.runScope(path, null) {
                 val work = with(stage) { scope.initialize() }
                 invocations.map { worker ->
                     async(worker + CoroutineName("${report.id}/${worker.path}")) {
@@ -295,9 +321,6 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
                     }
                 }.awaitAll()
             }
-        } catch (cause: Throwable) {
-            if (cause is CancellationException && !currentCoroutineContext().isActive) throw cause
-            throw report.record(path, null, cause)
         } finally {
             scope.cleanup(path, report)
         }

@@ -211,7 +211,10 @@ If you share a component across runs, its dependencies must support concurrent c
 Register `onCleanup` where the resource belongs. Cancellation travels down the
 execution tree. Cleanup travels back up: each worker waits for its attached child
 coroutines, each stage waits for its workers and initialization children, and each
-DAG waits for its stages and nested DAGs. Siblings can clean up concurrently.
+DAG waits for its stages and nested DAGs. A failure signals cancellation to
+siblings without waiting for local cleanup. Siblings can clean up concurrently;
+avoid making one sibling's cleanup depend on another's. Release shared resources
+in their common DAG instead.
 
 The tree follows nesting, not channel direction. If two stages share a client,
 close it in their nearest common DAG. Here `resolve` closes its client after
@@ -247,7 +250,9 @@ val pipeline = dag("export") {
 
 The `dag` block wires the graph synchronously on every start. Register callbacks
 there, but defer acquisition until execution, as `lazy` does above. Invalid graphs
-and DAGs cancelled before they start never enter their cleanup scope.
+and DAGs cancelled before they start never enter their cleanup scope. Wiring
+ends when the `dag` block returns. You cannot add stages, channels or nested
+DAGs to the running graph from `onCleanup`.
 
 Wire ports in `stage`. Open shared resources in `Stage`, which runs only after
 validation. Open worker-local resources in `work`. Here four workers share one
@@ -428,7 +433,9 @@ the ordinary exception count or `firstFailure`. An `Error` in `onCleanup` cancel
 the remaining work. An `Error` in `onUndelivered` is deferred until the run ends.
 Strom rethrows the error after cleanup, even for a cancelled send. If the stage already
 failed with a non-cancellation exception, that exception stays primary and
-the cleanup error appears in its suppressed exceptions.
+the cleanup error appears in its suppressed exceptions. If the cleanup error
+already wraps the primary exception, Strom keeps it in `cleanupFailures.fatal`
+without attaching it back to its cause, which would create a cycle.
 
 For blocking cleanup, such as deleting a temporary workspace, use a `finally`
 block around the run and an appropriate dispatcher instead.

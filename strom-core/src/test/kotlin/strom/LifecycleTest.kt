@@ -23,6 +23,83 @@ import kotlin.test.assertTrue
 
 class LifecycleTest {
     @Test
+    fun `initialization child failure cancels a sibling before waiting for worker cleanup`() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        val workerStarted = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        val failure = assertFailsWith<DagExecutionException> {
+            dag("export") {
+                stage("sibling") {
+                    work {
+                        ready.complete(Unit)
+                        try { awaitCancellation() } finally {
+                            events.add("sibling stopped")
+                            stopped.complete(Unit)
+                        }
+                    }
+                }
+                dag("nested") {
+                    stage("fetch") {
+                        Stage {
+                            CoroutineScope(currentCoroutineContext()).launch {
+                                ready.await()
+                                workerStarted.await()
+                                error("child failed")
+                            }
+                            onCleanup { events.add("stage closed") }
+                            work {
+                                onCleanup {
+                                    withTimeout(100) { stopped.await() }
+                                    events.add("worker closed")
+                                }
+                                workerStarted.complete(Unit)
+                                awaitCancellation()
+                            }
+                        }
+                    }
+                }
+            }.run()
+        }
+        assertEquals(listOf("sibling stopped", "worker closed", "stage closed"), events)
+        assertEquals("export/nested/fetch", failure.snapshot.firstFailure?.path)
+        assertEquals("child failed", failure.cause?.message)
+        assertEquals(0L, failure.snapshot.cleanupFailures.count)
+    }
+
+    @Test
+    fun `a fatal cleanup wrapping the original failure cannot replace it or create a cycle`() = runTest {
+        val original = object : IllegalArgumentException("primary") {}
+        val failure = assertFailsWith<DagExecutionException> {
+            dag("export") {
+                onCleanup { throw InternalError("close", original) }
+                stage("fetch") { work { throw original } }
+            }.run()
+        }
+        assertEquals(original, failure.cause)
+        assertTrue(original.suppressed.isEmpty())
+        assertEquals("close", failure.snapshot.cleanupFailures.fatal?.message)
+    }
+
+    @Test
+    fun `captured root and nested builders cannot change wiring during cleanup`() = runTest {
+        fun DagBuilder.tryLateWiring() {
+            val builder = this
+            onCleanup { builder.stage("late") { work {} } }
+            onCleanup { builder.channel<Int>("late") }
+            onCleanup { builder.dag("extra") {} }
+        }
+        val snapshot = dag("export") {
+            tryLateWiring()
+            dag("nested") { tryLateWiring() }
+        }.run()
+        assertEquals(6L, snapshot.cleanupFailures.count)
+        assertEquals(IllegalStateException::class.java.name, snapshot.cleanupFailures.first?.exceptionType)
+        assertTrue(snapshot.channels.isEmpty())
+        assertTrue(snapshot.root.children.single().children.isEmpty())
+    }
+
+    @Test
     fun `cancellation joins child coroutines then cleans up each ancestor and its queues`() = runTest {
         val events = mutableListOf<String>()
         val run = dag("export") {
@@ -267,10 +344,10 @@ class LifecycleTest {
                 stage("sink") {
                     from(items)
                     Stage {
-                        if (!duringWorker) onCleanup(cleanup)
+                        if (!duringWorker) onCleanup { cleanup() }
                         work {
                             sent.await()
-                            if (duringWorker) onCleanup(cleanup)
+                            if (duringWorker) onCleanup { cleanup() }
                         }
                     }
                 }

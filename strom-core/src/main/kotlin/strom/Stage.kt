@@ -19,13 +19,17 @@ public class StageScope internal constructor() : CleanupScope() {
 /** Each worker has its own cleanup stack. */
 public class WorkerScope internal constructor() : CleanupScope()
 
+/** Hides the surrounding wiring and setup DSL inside cleanup callbacks. */
+@StromDsl
+public object CleanupContext
+
 @StromDsl
 public sealed class CleanupScope {
-    private var callbacks: MutableList<suspend () -> Unit>? = mutableListOf()
+    private var callbacks: MutableList<suspend CleanupContext.() -> Unit>? = mutableListOf()
 
     /** Run after success, failure or cancellation, in reverse registration order. */
     @Synchronized
-    public fun onCleanup(callback: suspend () -> Unit) {
+    public fun onCleanup(callback: suspend CleanupContext.() -> Unit) {
         checkNotNull(callbacks) { "Cleanup has already started" }.add(callback)
     }
 
@@ -33,7 +37,7 @@ public sealed class CleanupScope {
         val stack = synchronized(this) { checkNotNull(callbacks).also { callbacks = null } }
         for (callback in stack.asReversed()) {
             try {
-                withContext(NonCancellable) { callback() }
+                withContext(NonCancellable) { CleanupContext.callback() }
             } catch (failure: Throwable) {
                 report.recordCleanup(path, failure)
                 if (failure is Error) report.cancelExecution()
