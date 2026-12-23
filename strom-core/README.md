@@ -6,7 +6,10 @@ snapshots. For aggregated metrics, see [strom-micrometer](../strom-micrometer/RE
 ## Define a pipeline
 
 ```kotlin
-import strom.*
+import strom.Input
+import strom.Output
+import strom.Stage
+import strom.dag
 
 class Square(private val numbers: Input<Int>, private val squares: Output<Int>) : Stage {
     override suspend fun run() {

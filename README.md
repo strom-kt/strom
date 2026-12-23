@@ -50,7 +50,8 @@ for sending and `from(idsChannel)` for receiving. `work` defines what each worke
 
 ```kotlin
 import kotlinx.coroutines.delay
-import strom.*
+import strom.dag
+import strom.format
 
 val pipeline = dag("products") {
     val idsChannel = channel<Int>("ids", capacity = 2)
@@ -133,7 +134,8 @@ lookup ── hits ────────────────────�
 ```
 
 ```kotlin
-import strom.*
+import strom.Batch
+import strom.dag
 
 fun catalog(
     cache: Map<Int, String>,
@@ -214,7 +216,9 @@ for each execution.
 
 ```kotlin
 import org.springframework.stereotype.Component
-import strom.*
+import strom.Input
+import strom.Output
+import strom.Stage
 
 @Component
 class ProductFetcher(private val client: ProductClient) {
@@ -247,10 +251,13 @@ pipeline twice with one collector and your application's `MeterRegistry`:
 
 ```kotlin
 import io.micrometer.core.instrument.MeterRegistry
-import kotlinx.coroutines.*
-import kotlin.time.Duration.Companion.seconds
-import strom.*
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import strom.Dag
+import strom.ExecutionRegistry
 import strom.micrometer.StromMetrics
+import kotlin.time.Duration.Companion.seconds
 
 suspend fun monitor(pipeline: Dag, meters: MeterRegistry) = supervisorScope {
     val executions = ExecutionRegistry()
