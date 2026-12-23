@@ -2,9 +2,13 @@ package strom
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -18,6 +22,187 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LifecycleTest {
+    @Test
+    fun `cancellation joins child coroutines then cleans up each ancestor and its queues`() = runTest {
+        val events = mutableListOf<String>()
+        val run = dag("export") {
+            onCleanup { events.add("root") }
+            dag("nested") {
+                onCleanup { delay(1); events.add("nested") }
+                onCleanup { events.add("flush"); error("flush failed") }
+                val items = channel<Int>("items") { events.add("discard $it") }
+                stage("read") { Generate(1..1, to(items)) }
+                stage("sink") {
+                    from(items)
+                    Stage {
+                        onCleanup { events.add("stage") }
+                        work {
+                            onCleanup { events.add("worker") }
+                            CoroutineScope(currentCoroutineContext()).launch {
+                                try { awaitCancellation() } finally { events.add("child") }
+                            }
+                        }
+                    }
+                }
+            }
+        }.start(this)
+        testScheduler.runCurrent()
+        assertTrue(events.isEmpty())
+        run.cancel()
+        assertFailsWith<CancellationException> { run.await() }
+        assertEquals(listOf("child", "worker", "stage", "discard 1", "flush", "nested", "root"), events)
+        assertEquals("export/nested", run.snapshot().cleanupFailures.first?.path)
+        assertNull(run.snapshot().firstFailure)
+    }
+
+    @Test
+    fun `each nested DAG cleans up on success without waiting for unrelated siblings`() = runTest {
+        val events = mutableListOf<String>()
+        val pipeline = dag("export") {
+            val closed = CompletableDeferred<Unit>()
+            onCleanup { events.add("root") }
+            dag("nested") {
+                onCleanup { events.add("nested"); closed.complete(Unit) }
+                stage("read") { work { events.add("read") } }
+            }
+            stage("other") { work { closed.await(); events.add("other") } }
+        }
+        repeat(2) { pipeline.run() }
+        val expected = listOf("read", "nested", "other", "root")
+        assertEquals(expected + expected, events)
+    }
+
+    @Test
+    fun `cross subtree queues remain owned by the common DAG until cancellation`() = runTest {
+        val events = mutableListOf<String>()
+        val run = dag("export") {
+            lateinit var items: Connection<Int>
+            onCleanup { events.add("root") }
+            dag("nested") {
+                items = channel("items") { events.add("discard $it") }
+                stage("read") { Generate(1..1, to(items)) }
+                onCleanup { events.add("nested") }
+            }
+            stage("sink") {
+                from(items)
+                work { onCleanup { events.add("sink") }; awaitCancellation() }
+            }
+        }.start(this)
+        testScheduler.runCurrent()
+        assertEquals(listOf("nested"), events)
+        run.cancel()
+        assertFailsWith<CancellationException> { run.await() }
+        assertEquals(listOf("nested", "sink", "discard 1", "root"), events)
+    }
+
+    @Test
+    fun `fatal lifecycle cleanup cancels siblings and still runs ancestor cleanup`() = runTest {
+        val events = mutableListOf<String>()
+        val ready = CompletableDeferred<Unit>()
+        val failure = assertFailsWith<InternalError> {
+            dag("export") {
+                onCleanup { events.add("root") }
+                dag("nested") {
+                    onCleanup { events.add("nested") }
+                    stage("fail") {
+                        work {
+                            ready.await()
+                            onCleanup { throw InternalError("close") }
+                        }
+                    }
+                }
+                stage("wait") {
+                    work {
+                        ready.complete(Unit)
+                        try { awaitCancellation() } finally { events.add("stopped") }
+                    }
+                }
+            }.run()
+        }
+        assertEquals("close", failure.message)
+        assertEquals(setOf("nested", "stopped"), events.dropLast(1).toSet())
+        assertEquals("root", events.last())
+    }
+
+    @Test
+    fun `attached children finish before worker and stage resources close`() = runTest {
+        val events = mutableListOf<String>()
+        dag("export") {
+            stage("fetch") {
+                Stage {
+                    onCleanup { events.add("stage closed") }
+                    CoroutineScope(currentCoroutineContext()).launch {
+                        delay(20)
+                        events.add("stage used")
+                    }
+                    work {
+                        onCleanup { events.add("worker closed") }
+                        CoroutineScope(currentCoroutineContext()).launch {
+                            delay(10)
+                            events.add("worker used")
+                        }
+                    }
+                }
+            }
+        }.run()
+        assertEquals(listOf("worker used", "worker closed", "stage used", "stage closed"), events)
+    }
+
+    @Test
+    fun `attached child failures identify the owning stage or worker`() = runTest {
+        for (duringSetup in listOf(false, true)) {
+            suspend fun failLater() {
+                CoroutineScope(currentCoroutineContext()).launch {
+                    delay(10)
+                    error("child failure")
+                }
+            }
+            val failure = assertFailsWith<DagExecutionException> {
+                dag("export") {
+                    stage("fetch") {
+                        Stage {
+                            if (duringSetup) failLater()
+                            work { if (!duringSetup) failLater() }
+                        }
+                    }
+                }.run()
+            }
+            val stage = failure.snapshot.root.child("fetch")
+            assertEquals(Status.FAILED, stage.status)
+            assertEquals(if (duringSetup) stage.path else "${stage.path}/worker-1", failure.snapshot.firstFailure?.path)
+            if (!duringSetup) assertEquals(Status.FAILED, stage.workerSnapshots.single().status)
+        }
+    }
+
+    @Test
+    fun `concurrent failures during cancellation preserve both exceptions without cycles`() = runTest {
+        supervisorScope {
+            val first = IllegalStateException("first")
+            val second = InternalError("second")
+            val run = dag("export") {
+                stage("slow") {
+                    work {
+                        onCleanup { delay(100) }
+                        try { awaitCancellation() } finally { throw first }
+                    }
+                }
+                stage("fast") {
+                    work {
+                        try { awaitCancellation() } finally { throw second }
+                    }
+                }
+            }.start(this)
+            testScheduler.runCurrent()
+            run.cancel()
+            val thrown = assertFailsWith<DagExecutionException> { run.await() }
+            val primary = assertIs<IllegalStateException>(thrown.cause)
+            assertEquals("first", run.snapshot().firstFailure?.message)
+            assertEquals("first", primary.message)
+            assertEquals("second", assertIs<InternalError>(primary.suppressed.single()).message)
+            assertTrue(primary.suppressed.none { primary in it.suppressed })
+        }
+    }
+
     @Test
     fun `worker and initialization failures cancel siblings before cleanup and keep the first cause`() = runTest {
         for (duringSetup in listOf(false, true)) {

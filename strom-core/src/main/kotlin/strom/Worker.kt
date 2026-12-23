@@ -1,6 +1,7 @@
 package strom
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import java.time.Instant
@@ -43,7 +44,7 @@ internal class Worker(private val stagePath: String, private val number: Int) : 
         var outcome = Status.COMPLETED
         val scope = WorkerScope()
         try {
-            work.block(scope)
+            coroutineScope { work.block(scope) }
         } catch (cause: Throwable) {
             if (cause is CancellationException && !currentCoroutineContext().isActive) {
                 outcome = Status.CANCELLED

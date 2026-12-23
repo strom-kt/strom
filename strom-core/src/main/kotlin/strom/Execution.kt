@@ -1,7 +1,6 @@
 package strom
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -13,6 +12,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import java.time.Instant
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -37,7 +37,7 @@ public class DagExecution internal constructor(
         id = id,
         root = root.snapshot(),
         channels = channels.map { it.snapshot() },
-        firstFailure = report.firstFailure.get()?.details,
+        firstFailure = report.firstFailure.get(),
         cleanupFailures = report.cleanupFailures.get(),
         capturedAt = Instant.now(),
     )
@@ -86,45 +86,78 @@ public data class Failure(
 }
 
 internal class ExecutionReport {
-    class RecordedFailure(val details: Failure, val cause: Throwable)
-
     val id: UUID = UUID.randomUUID()
-    val firstFailure = AtomicReference<RecordedFailure?>(null)
+    val firstFailure = AtomicReference<Failure?>(null)
     val cleanupFailures = AtomicReference(CleanupFailures())
-    val fatalCleanup = AtomicReference<Error?>()
-    private lateinit var failureSignal: CompletableJob
+    private val failures = mutableListOf<Throwable>()
+    private val failedStages = mutableSetOf<String>()
+    private val fatalCleanup = mutableListOf<Error>()
+    private lateinit var execution: Job
 
     suspend fun execute(root: Node): Unit = coroutineScope {
-        // Fail this scope before a worker enters suspending cleanup, without cancelling the caller.
-        failureSignal = Job(coroutineContext.job)
-        try {
-            root.execute(this@ExecutionReport)
-        } finally {
-            failureSignal.complete()
-        }
+        execution = coroutineContext.job
+        root.execute(this@ExecutionReport)
     }
 
     fun recordCleanup(path: String, cause: Throwable) {
         val failure = CleanupFailure(path, cause.javaClass.name, cause.message, Instant.now())
         if (cause is Error) {
-            if (fatalCleanup.compareAndSet(null, cause)) {
-                cleanupFailures.updateAndGet { it.copy(fatal = failure) }
+            synchronized(this) {
+                fatalCleanup.add(cause)
+                if (fatalCleanup.size == 1) cleanupFailures.updateAndGet { it.copy(fatal = failure) }
             }
         } else {
             cleanupFailures.updateAndGet { it.copy(count = it.count + 1, first = it.first ?: failure) }
         }
     }
 
-    fun record(path: String, worker: Int?, cause: Throwable): Throwable {
+    fun record(path: String, worker: Int?, cause: Throwable): CancellationException {
         var failure = cause
         while (failure is DagExecutionException) failure = failure.cause ?: break
         val propagated = if (cause is CancellationException) StageExecutionException(path, cause) else cause
         val details = Failure(path, worker, failure.javaClass.name, failure.message, Instant.now())
-        if (firstFailure.compareAndSet(null, RecordedFailure(details, propagated))) {
-            failureSignal.completeExceptionally(propagated)
+        synchronized(this) {
+            failures.add(propagated)
+            failedStages.add(path)
+            firstFailure.compareAndSet(null, details)
         }
-        return propagated
+        cancelExecution()
+        // Propagate cancellation up the tree. Rethrow the recorded failures once, after cleanup.
+        return CancellationException("Stage $path failed", propagated)
     }
+
+    @Synchronized
+    fun failed(path: String): Boolean = failedStages.any { it == path || it.startsWith("$path/") }
+
+    fun cancelExecution() = execution.cancel()
+
+    // Once cancellation starts, Kotlin may only propagate the first child to finish cleanup.
+    fun outcome(boundary: Throwable?): Throwable? {
+        if (boundary != null && boundary !is CancellationException) failures.add(boundary)
+        failures.addAll(fatalCleanup)
+        var primary = failures.firstOrNull() ?: return boundary
+        for (other in failures) {
+            if (primary.containsFailure(other)) continue
+            // Kotlin may already have attached our first failure to the escaping exception.
+            if (other.containsFailure(primary)) primary = other else primary.addSuppressed(other)
+        }
+        return primary
+    }
+}
+
+private fun Throwable.containsFailure(target: Throwable): Boolean {
+    if (this === target) return true
+    val seen = IdentityHashMap<Throwable, Boolean>()
+    val pending = ArrayDeque<Throwable>()
+    pending.add(this)
+    while (pending.isNotEmpty()) {
+        val next = pending.removeLast()
+        if (next === target) return true
+        if (seen.put(next, true) != null) continue
+        next.cause?.let { pending.add(it) }
+        pending.addAll(next.suppressed)
+    }
+    return false
 }
 
 public enum class Status { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
@@ -179,6 +212,8 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
     }
 
     private val children = mutableListOf<Node>()
+    var dagScope: DagBuilder? = null
+    val localChannels = mutableListOf<Connection<*>>()
     val inputs = mutableSetOf<Connection<*>>()
     val outputs = mutableSetOf<Connection<*>>()
     var operation: Stage? = null
@@ -195,50 +230,74 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
         return Node(name, workers, "$path/$name").also { children.add(it) }
     }
 
+    // A queue wired outside its declaring DAG must outlive that DAG's workers.
+    fun assignChannelOwners() {
+        for (child in children) {
+            if (child.dagScope == null) continue
+            child.assignChannelOwners()
+            val prefix = "${child.path}/"
+            child.localChannels.removeAll { channel ->
+                val shared = channel.producers.any { !it.path.startsWith(prefix) } ||
+                    channel.consumers.any { !it.path.startsWith(prefix) }
+                if (shared) localChannels.add(channel)
+                shared
+            }
+        }
+    }
+
     suspend fun execute(report: ExecutionReport): Unit {
         startedAt = Instant.now()
         status = Status.RUNNING
         try {
-            val stage = operation
-            if (stage == null) {
-                coroutineScope {
-                    children.map { child ->
-                        async(CoroutineName("${report.id}/${child.path}")) { child.execute(report) }
-                    }.awaitAll()
-                }
+            val dag = dagScope
+            if (dag != null) {
+                executeDag(dag, report)
             } else {
-                executeStage(stage, report)
+                executeStage(checkNotNull(operation), report)
             }
             currentCoroutineContext().ensureActive()
             inputs.forEach { it.consumerFinished() }
             outputs.forEach { it.producerFinished() }
             status = Status.COMPLETED
         } catch (failure: Throwable) {
-            status = if (failure is CancellationException) Status.CANCELLED else Status.FAILED
+            status = if (failure is CancellationException && !report.failed(path)) Status.CANCELLED else Status.FAILED
             // Queue validation can fail after all workers have returned.
-            if (status == Status.FAILED && operation != null) report.record(path, null, failure)
+            if (failure !is CancellationException && operation != null) throw report.record(path, null, failure)
             throw failure
         } finally {
             finishedAt = Instant.now()
         }
     }
 
+    private suspend fun executeDag(dag: DagBuilder, report: ExecutionReport) {
+        try {
+            coroutineScope {
+                children.map { child ->
+                    async(CoroutineName("${report.id}/${child.path}")) { child.execute(report) }
+                }.awaitAll()
+            }
+        } catch (cause: Throwable) {
+            localChannels.forEach { it.cancel() }
+            throw cause
+        } finally {
+            dag.cleanup(path, report)
+        }
+    }
+
     private suspend fun executeStage(stage: Stage, report: ExecutionReport) {
         val scope = StageScope()
         try {
-            val work = try {
-                with(stage) { scope.initialize() }
-            } catch (cause: Throwable) {
-                if (cause is CancellationException && !currentCoroutineContext().isActive) throw cause
-                throw report.record(path, null, cause)
-            }
             coroutineScope {
+                val work = with(stage) { scope.initialize() }
                 invocations.map { worker ->
                     async(worker + CoroutineName("${report.id}/${worker.path}")) {
                         worker.execute(work, report)
                     }
                 }.awaitAll()
             }
+        } catch (cause: Throwable) {
+            if (cause is CancellationException && !currentCoroutineContext().isActive) throw cause
+            throw report.record(path, null, cause)
         } finally {
             scope.cleanup(path, report)
         }
@@ -249,7 +308,10 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
     }
 
     fun cancelPending() {
-        if (status == Status.PENDING) status = Status.CANCELLED
+        if (status == Status.PENDING) {
+            status = Status.CANCELLED
+            localChannels.forEach { it.cancel() }
+        }
         invocations.forEach { it.cancelPending() }
         children.forEach { it.cancelPending() }
     }

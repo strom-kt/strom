@@ -18,7 +18,7 @@ over maximum per-item throughput.
 ## Execution guarantees
 
 - Before starting workers, Strom rejects cycles and channels without a producer or consumer. Even an acyclic graph can [deadlock when reading multiple inputs](strom-core/README.md#how-do-i-merge-inputs-safely).
-- Each execution creates fresh channels. After validation, each stage initializes once before its workers start. [Worker cleanup finishes before stage cleanup](strom-core/README.md#stage-and-worker-cleanup).
+- Each execution creates fresh channels. After validation, each stage initializes once before its workers start. [Cleanup runs from workers up through stages and DAGs](strom-core/README.md#dag-stage-and-worker-cleanup).
 - Workers compete for items. Each delivered item goes to one consumer, even when several stages read from the same channel.
 - A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
 - An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.

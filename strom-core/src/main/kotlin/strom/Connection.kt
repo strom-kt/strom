@@ -128,9 +128,13 @@ public class Connection<T> internal constructor(
     internal fun cancel() {
         if (status == ChannelStatus.DRAINING && outstanding.get() == 0L) return
         status = ChannelStatus.CANCELLED
-        channel.cancel()
-        reservations.forEach { discard(it.next()) }
-        reservations.clear()
+        try {
+            channel.cancel()
+            reservations.forEach { discard(it.next()) }
+            reservations.clear()
+        } catch (failure: Exception) {
+            report.recordCleanup(path, failure)
+        }
     }
 
     internal fun snapshot(): ChannelSnapshot {

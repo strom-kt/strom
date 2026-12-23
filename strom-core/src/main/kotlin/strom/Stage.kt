@@ -36,6 +36,7 @@ public sealed class CleanupScope {
                 withContext(NonCancellable) { callback() }
             } catch (failure: Throwable) {
                 report.recordCleanup(path, failure)
+                if (failure is Error) report.cancelExecution()
             }
         }
     }

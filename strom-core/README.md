@@ -11,7 +11,7 @@ callers whose source still compiles. Inline `stage` blocks that return `work` st
   `awaitCancellation()` and `error()` still compile directly inside `Stage` because
   they return `Nothing`, but now run once during initialization, before any worker starts.
 - Classes implementing `Stage` now override `StageScope.initialize()` instead of `run()`.
-- Use `CleanupFailure.path` instead of `channelPath`. Cleanup can now fail in a stage or worker too.
+- Use `CleanupFailure.path` instead of `channelPath`. Cleanup can now fail in a DAG, stage or worker too.
 
 ## Define a pipeline
 
@@ -206,7 +206,48 @@ name. The two workers start fetching only when they enter `work`.
 Keep execution-specific channels in the returned `Stage`.
 If you share a component across runs, its dependencies must support concurrent calls.
 
-## Stage and worker cleanup
+## DAG, stage and worker cleanup
+
+Register `onCleanup` where the resource belongs. Cancellation travels down the
+execution tree. Cleanup travels back up: each worker waits for its attached child
+coroutines, each stage waits for its workers and initialization children, and each
+DAG waits for its stages and nested DAGs. Siblings can clean up concurrently.
+
+The tree follows nesting, not channel direction. If two stages share a client,
+close it in their nearest common DAG. Here `resolve` closes its client after
+both stages finish, even if other parts of `export` are still running:
+
+```kotlin
+val pipeline = dag("export") {
+    onCleanup {
+        logExportFinished()
+    }
+    dag("resolve") {
+        val client = lazy {
+            createClient()
+        }
+        onCleanup {
+            if (client.isInitialized()) {
+                client.value.close()
+            }
+        }
+        stage("products") {
+            work {
+                refreshProducts(client.value)
+            }
+        }
+        stage("prices") {
+            work {
+                refreshPrices(client.value)
+            }
+        }
+    }
+}
+```
+
+The `dag` block wires the graph synchronously on every start. Register callbacks
+there, but defer acquisition until execution, as `lazy` does above. Invalid graphs
+and DAGs cancelled before they start never enter their cleanup scope.
 
 Wire ports in `stage`. Open shared resources in `Stage`, which runs only after
 validation. Open worker-local resources in `work`. Here four workers share one
@@ -239,10 +280,10 @@ when it exits. The stage closes the client once all its workers finish cleanup.
 If initialization fails, Strom still runs the callbacks registered so far.
 Without shared setup, return `work` directly from `stage`.
 
-Stage cleanup waits only for that stage's workers. Downstream consumers and
-`onUndelivered` callbacks may still need resources held by queued items. If you
-send pooled buffers downstream, keep the pool open outside the stage until the
-whole execution finishes, for example with a `finally` around `pipeline.run()`.
+If you send pooled buffers downstream, keep the pool open until all consumers
+and `onUndelivered` callbacks finish. On cancellation, each DAG discards its
+remaining queued items before running its own cleanup. Declare shared queues
+and close their pools in the DAG that contains all their producers and consumers.
 
 Within each scope, callbacks run in reverse registration order on success,
 failure and cancellation. They can suspend and run under `NonCancellable`.
@@ -325,8 +366,10 @@ can interleave IDs from either input.
 ## Who closes the queue?
 
 `from` and `to` register edges during construction. Strom closes each queue
-when every worker of every producer has returned successfully. A consumer can
-flush a partial batch after its loop. If the last consumer returns with buffered
+after every producer stage finishes successfully, including its cleanup. Never
+wait inside producer cleanup for a consumer to reach the end of that queue:
+each would be waiting for the other. A consumer can flush a partial batch after
+its loop. If the last consumer returns with buffered
 items or blocked sends, the execution fails with `AbandonedQueueException` as
 the cause. Its `queuePath` identifies the queue. Producers can still finish
 cleanup after the last item is consumed, but further sends fail.
@@ -374,15 +417,16 @@ If `onUndelivered` or `onCleanup` throws an `Exception`, Strom continues with
 the remaining callbacks. `Batch` attempts every discard and reports failures
 from one worker's buffer as one cleanup failure. Inspect
 `execution.snapshot().cleanupFailures.count` and `.first` for the total and the first
-error's channel, stage or worker path, exception type, message and time. Strom does not retry
+error's channel, DAG, stage or worker path, exception type, message and time. Strom does not retry
 releases or change the execution outcome. A handled send timeout can therefore
 leave cleanup errors even on a successful run. The snapshot returned by `run()`
 or `await()` includes these diagnostics.
 
 `cleanupFailures.fatal` describes the first JVM `Error` from a cleanup
 callback. It includes the path, type, message and time without changing
-the ordinary exception count or `firstFailure`. Strom rethrows the error after
-cleanup, even for a cancelled send. If the stage already
+the ordinary exception count or `firstFailure`. An `Error` in `onCleanup` cancels
+the remaining work. An `Error` in `onUndelivered` is deferred until the run ends.
+Strom rethrows the error after cleanup, even for a cancelled send. If the stage already
 failed with a non-cancellation exception, that exception stays primary and
 the cleanup error appears in its suppressed exceptions.
 
@@ -406,7 +450,10 @@ error. The inner `DagExecutionException` retains its own snapshot in the cause c
 Kotlin propagates failures and cancels sibling coroutines. Strom records the
 first failure it observes in `snapshot.firstFailure`. This can be an
 exception from initialization or `work`, or a graph violation that Strom detects.
-Exceptions your stage handles internally never reach Strom.
+Exceptions your stage handles internally never reach Strom. When workers fail
+concurrently, the snapshot summarizes just the first failure. Inspect
+`DagExecutionException.cause?.suppressed` for additional failures, or `suppressed`
+on the error itself when the primary failure is a JVM `Error`.
 
 The snapshot includes the original exception type, message and time. Later
 cleanup errors cannot replace that first failure. Successful runs and ordinary

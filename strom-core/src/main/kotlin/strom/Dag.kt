@@ -18,17 +18,7 @@ public class Dag internal constructor(public val name: String, private val build
         val report = ExecutionReport()
         DagBuilder(root, channels, report).apply(build)
         validate(channels)
-
-        fun abort() {
-            root.cancelPending()
-            for (channel in channels) {
-                try {
-                    channel.cancel()
-                } catch (failure: Exception) {
-                    report.recordCleanup(channel.path, failure)
-                }
-            }
-        }
+        root.assignChannelOwners()
 
         var started = false
         val notified = if (registry != null) CompletableDeferred<Unit>() else null
@@ -43,23 +33,18 @@ public class Dag internal constructor(public val name: String, private val build
 
         val job = scope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
             started = true
-            val primary = try {
+            val boundary = try {
                 report.execute(root)
                 null
             } catch (failure: Throwable) {
-                abort()
-                // A concurrent failure can reach the parent before the first worker signals it.
-                report.firstFailure.get()?.cause ?: failure
+                root.cancelPending()
+                failure
             }
-            val fatal = report.fatalCleanup.get()
-            if (fatal != null || (primary != null && primary !is CancellationException)) root.markFailed()
-            // Publish before the failed child cancels its parent, even if nobody awaits it.
-            if (primary != null || fatal != null) publish()
-            if (fatal != null) {
-                if (primary == null || primary is CancellationException) throw fatal
-                primary.addSuppressed(fatal)
-            }
+            val primary = report.outcome(boundary)
             if (primary != null) {
+                if (primary !is CancellationException) root.markFailed()
+                // Publish before the failed child cancels its parent, even if nobody awaits it.
+                publish()
                 if (primary is CancellationException || primary is Error) throw primary
                 throw DagExecutionException(execution.finalSnapshot, primary)
             }
@@ -68,7 +53,7 @@ public class Dag internal constructor(public val name: String, private val build
         execution = DagExecution(root, channels, job, report, notified)
         registry?.register(execution)
         job.invokeOnCompletion {
-            if (!started) abort()
+            if (!started) root.cancelPending()
             // On success, commit the job outcome before publishing the final snapshot.
             if (notified != null && !notified.isCompleted) publish()
         }
@@ -84,12 +69,17 @@ public class Dag internal constructor(public val name: String, private val build
 @DslMarker
 public annotation class StromDsl
 
+/** Wire a DAG per execution. Registered cleanup runs after its children and local queues finish. */
 @StromDsl
 public class DagBuilder internal constructor(
     private val parent: Node,
     private val channels: MutableList<Connection<*>>,
     private val report: ExecutionReport,
-) {
+) : CleanupScope() {
+    init {
+        parent.dagScope = this
+    }
+
     /** onUndelivered runs synchronously in an arbitrary context. It must not block or throw. */
     public fun <T> channel(
         name: String,
@@ -102,7 +92,10 @@ public class DagBuilder internal constructor(
         require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
         val path = parent.path + "/" + name
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
-        return Connection(path, capacity, onUndelivered, report).also { channels.add(it) }
+        return Connection(path, capacity, onUndelivered, report).also {
+            channels.add(it)
+            parent.localChannels.add(it)
+        }
     }
 
     /** Wire ports synchronously. The returned [Stage] initializes only after graph validation. */
