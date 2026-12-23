@@ -11,7 +11,10 @@ callers whose source still compiles. Inline `stage` blocks that return `work` st
   `awaitCancellation()` and `error()` still compile directly inside `Stage` because
   they return `Nothing`, but now run once during initialization, before any worker starts.
 - Classes implementing `Stage` now override `StageScope.initialize()` instead of `run()`.
-- `channel` now runs `onUndelivered` asynchronously. If you passed the callback as the third positional argument, use `onUndelivered = …` or a trailing lambda. Wait for the owning DAG to finish before assuming releases are complete.
+- `channel` now runs `onUndelivered` asynchronously with a `CleanupContext` receiver.
+  Replace a third positional callback or a bound reference like `pool::release`
+  with a trailing lambda: `channel<Buffer>("buffers") { pool.release(it) }`.
+  Wait for the owning DAG to finish before assuming releases are complete.
 - Use `CleanupFailure.path` instead of `channelPath`. Cleanup can now fail in a DAG, stage or worker too.
 
 ## Define a pipeline
@@ -314,10 +317,10 @@ and `onUndelivered` callbacks finish. On cancellation, each DAG discards its
 remaining queued items before running its own cleanup. Declare shared queues
 and close their pools in the DAG that contains all their producers and consumers.
 
-Within each scope, callbacks run in reverse registration order on success,
-failure and cancellation. `onCleanup`, `Batch.onDiscard` and `onUndelivered` can suspend. Strom
-runs them under `NonCancellable` and waits for them before publishing the final
-snapshot. If one throws, Strom still calls the next one.
+Within each scope, `onCleanup` callbacks run in reverse registration order on
+success, failure and cancellation. `onCleanup`, `Batch.onDiscard` and
+`onUndelivered` can suspend. Strom runs them under `NonCancellable` and waits
+for them before publishing the final snapshot.
 
 Keep cleanup self-contained. Release resources or write a log entry. Don't
 launch concurrent work, start another pipeline, use pipeline channels or wait
@@ -439,9 +442,15 @@ starts, the output channel owns the entire batch. For pooled buffers, cover all
 three places where an item can be discarded:
 
 ```kotlin
-val buffersChannel = channel<Buffer>("buffers", capacity = 16, onUndelivered = pool::release)
+val buffersChannel = channel<Buffer>("buffers", capacity = 16) { buffer ->
+    pool.release(buffer)
+}
 val batchesChannel = channel<List<Buffer>>("batches") { batch ->
-    batch.forEach(pool::release)
+    for (buffer in batch) {
+        attempt {
+            pool.release(buffer)
+        }
+    }
 }
 stage("batch") {
     Batch(from(buffersChannel), to(batchesChannel), size = 8, onDiscard = pool::release)
@@ -481,11 +490,17 @@ repeatedly cancel sends and keep producing faster than cleanup can release
 items, the backlog can exhaust memory regardless of channel capacity.
 Prefer timing out external calls or the whole run when every item matters.
 
-Avoid throwing from cleanup. If a callback throws an `Exception`, including a
-timeout, Strom records it and continues without retrying or changing the run's
-outcome. `Batch` attempts every discard and records each failure separately.
-In your own `onCleanup`, wrap each independent release in `attempt { … }` to
-keep going if one fails.
+If a cleanup callback throws, Strom records the failure and runs the remaining
+callbacks. Ordinary exceptions, including timeouts, don't change the run's
+outcome. Strom can't detect a failure you catch and ignore or one reported
+only by a return value. For example, `File.delete()` returns `false` on failure.
+Use `Files.deleteIfExists()` if a missing file is fine but other I/O failures
+should appear in the snapshot.
+
+Strom can't resume a callback at the line after a throw. If `onCleanup` or
+`onUndelivered` releases several resources, wrap each independent release in
+`attempt { … }`. It runs the block once, records any thrown failure and returns
+so the next release can run. `Batch` already does this for each `onDiscard`.
 
 Check `snapshot.cleanupFailures` even on successful runs. `count` includes all
 ordinary exceptions. `entries` holds the first ten in recording order across
@@ -532,7 +547,12 @@ For example, if a worker times out and an attached child's rollback fails in
 `finally`, the timeout stays primary and the rollback failure is suppressed.
 Exceptions your stage handles internally never reach Strom.
 
-The snapshot includes the original exception type, message and time. Later
+Throw a fresh exception for each failure. Strom attaches suppressed failures
+to the original exception. Reusing the same instance across executions can
+mix failures from different runs.
+
+The snapshot includes the original exception type, message and time. If reading
+the exception message throws, Strom records `null` for the message. Later
 cleanup errors cannot replace that first failure. Successful runs and ordinary
 cancellation leave `firstFailure` null.
 

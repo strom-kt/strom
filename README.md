@@ -27,6 +27,7 @@ you find bottlenecks without a separate execution engine or monitoring backend.
 - A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
 - An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.
 - Execution snapshots expose queue depths, pending operations, worker progress and the first failure Strom observed.
+- If a cleanup callback throws, Strom records the failure in `snapshot.cleanupFailures` and continues with the remaining callbacks. Ordinary cleanup exceptions can occur even on successful runs.
 
 ## Installation
 

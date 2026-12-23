@@ -21,13 +21,21 @@ public class WorkerScope internal constructor() : CleanupScope()
 
 /** Cleanup operations for the current resource owner. */
 @StromDsl
-public class CleanupContext internal constructor(private val path: String, private val report: ExecutionReport) {
-    /** Record a failed release and continue, for example when releasing a collection of items. */
+public class CleanupContext internal constructor(
+    private val path: String,
+    private val report: ExecutionReport,
+    private val deferFatal: Boolean = false,
+) {
+    /**
+     * Run [release] once. If it throws, record the failure in [ExecutionSnapshot.cleanupFailures]
+     * and return so the callback can release the next resource. Fatal errors still follow the
+     * enclosing callback's cancellation and propagation rules.
+     */
     public suspend fun attempt(release: suspend () -> Unit) {
         try {
             release()
         } catch (failure: Throwable) {
-            report.recordCleanup(path, failure)
+            report.recordCleanup(path, failure, deferFatal)
         }
     }
 }

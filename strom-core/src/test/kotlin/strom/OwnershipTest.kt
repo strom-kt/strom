@@ -19,6 +19,69 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OwnershipTest {
+    private class BrokenMessage : Exception() {
+        override val message: String get() = error("cannot render message")
+    }
+
+    @Test
+    fun `unreadable exception messages cannot stop cleanup or hide the worker failure`() = runTest {
+        val released = mutableListOf<Int>()
+        val failure = assertFailsWith<DagExecutionException> {
+            dag("export") {
+                val items = channel<Int>("items") {
+                    released.add(it)
+                    throw BrokenMessage()
+                }
+                stage("produce") { Generate(1..3, to(items)) }
+                stage("consume") {
+                    from(items)
+                    work {
+                        onCleanup { throw BrokenMessage() }
+                        throw BrokenMessage()
+                    }
+                }
+            }.run()
+        }
+        assertTrue(failure.cause is BrokenMessage)
+        val first = assertNotNull(failure.snapshot.firstFailure)
+        assertEquals("export/consume/worker-1", first.path)
+        assertNull(first.message)
+        assertEquals(listOf(1, 2, 3), released.sorted())
+        val cleanup = failure.snapshot.cleanupFailures
+        assertEquals(4L, cleanup.count)
+        assertEquals(3, cleanup.entries.count { it.path == "export/items" })
+        assertTrue(cleanup.entries.all { it.message == null && it.exceptionType == BrokenMessage::class.java.name })
+    }
+
+    @Test
+    fun `a discarded batch attempts every release and attributes each failure to its channel`() = runTest {
+        val released = mutableListOf<Int>()
+        val execution = dag("export") {
+            val batches = channel<List<Int>>("batches") { batch ->
+                for (item in batch) {
+                    attempt {
+                        delay(1)
+                        released.add(item)
+                        if (item != 2) throw IOException("release $item")
+                    }
+                }
+            }
+            stage("produce") {
+                val output = to(batches)
+                work { output.send(listOf(1, 2, 3)) }
+            }
+            stage("wait") { from(batches); work { awaitCancellation() } }
+        }.start(this)
+        testScheduler.runCurrent()
+        execution.cancel()
+        assertFailsWith<CancellationException> { execution.await() }
+        assertEquals(listOf(1, 2, 3), released)
+        val cleanup = execution.snapshot().cleanupFailures
+        assertEquals(2L, cleanup.count)
+        assertEquals(listOf("release 1", "release 3"), cleanup.entries.map { it.message })
+        assertTrue(cleanup.entries.all { it.path == "export/batches" })
+    }
+
     @Test
     fun `cancelling during a release preserves in-flight and queued items across dispatchers`() = runTest {
         val started = CompletableDeferred<Unit>()
@@ -162,7 +225,7 @@ class OwnershipTest {
         val pipeline = dag("export") {
             val items = channel<Int>("items", capacity = 0) {
                 if (it == 2) throw IOException("ordinary")
-                throw InternalError("fatal $it")
+                attempt { throw InternalError("fatal $it") }
             }
             stage("produce") {
                 val output = to(items)
@@ -221,7 +284,7 @@ class OwnershipTest {
                 attempts.add(it)
                 throw IOException("release failed")
             }
-            val b = channel<Int>("b", onUndelivered = attempts::add)
+            val b = channel<Int>("b") { attempts.add(it) }
             stage("first") { Generate(1..4, to(a)) }
             stage("second") { Generate(5..8, to(b)) }
             stage("wait") {
@@ -277,7 +340,7 @@ class OwnershipTest {
         val released = mutableListOf<Int>()
         val taken = mutableListOf<Int>()
         val execution = dag("export") {
-            val items = channel<Int>("items", capacity = 1, onUndelivered = released::add)
+            val items = channel<Int>("items", capacity = 1) { released.add(it) }
             stage("produce") { Generate(1..4, to(items)) }
             stage("consume") {
                 val input = from(items)
@@ -303,7 +366,7 @@ class OwnershipTest {
     fun `abandoning an iterator releases the reserved item and the remaining buffer`() = runTest {
         val released = mutableListOf<Int>()
         val pipeline = dag("export") {
-            val items = channel<Int>("items", onUndelivered = released::add)
+            val items = channel<Int>("items") { released.add(it) }
             stage("produce") { Generate(1..3, to(items)) }
             stage("peek") {
                 val input = from(items)

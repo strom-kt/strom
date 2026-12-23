@@ -30,7 +30,7 @@ public class Connection<T> internal constructor(
     public val path: String,
     public val capacity: Int,
     private val cleanupWorkers: Int,
-    private val onUndelivered: (suspend (T) -> Unit)?,
+    private val onUndelivered: (suspend CleanupContext.(T) -> Unit)?,
     private val report: ExecutionReport,
 ) {
     internal val producers = mutableSetOf<Node>()
@@ -59,15 +59,14 @@ public class Connection<T> internal constructor(
     internal fun startCleanup(scope: CoroutineScope) {
         val queue = discarded ?: return
         val release = checkNotNull(onUndelivered)
+        val cleanup = CleanupContext(path, report, deferFatal = true)
         repeat(cleanupWorkers) {
             // Enter the protected drain before a producer can send, even if cancellation races startup.
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) {
                     for (value in queue) {
-                        try {
-                            coroutineScope { release(value) }
-                        } catch (failure: Throwable) {
-                            report.recordCleanup(path, failure, deferFatal = true)
+                        cleanup.attempt {
+                            coroutineScope { cleanup.release(value) }
                         }
                     }
                 }

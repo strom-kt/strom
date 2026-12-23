@@ -77,6 +77,9 @@ public data class CleanupFailures(
 private const val CLEANUP_LIMIT = 10
 private const val MESSAGE_LIMIT = 1024
 
+// A custom message getter can itself throw. Diagnostics must not interrupt cleanup.
+private fun Throwable.safeMessage(): String? = runCatching { message }.getOrNull()
+
 public data class CleanupFailure(
     val path: String,
     val exceptionType: String,
@@ -141,10 +144,11 @@ internal class ExecutionReport {
     }
 
     fun recordCleanup(path: String, cause: Throwable, deferFatal: Boolean = false) {
-        fun summary() = CleanupFailure(path, cause.javaClass.name, cause.message?.take(MESSAGE_LIMIT), Instant.now())
+        fun summary() = CleanupFailure(path, cause.javaClass.name, cause.safeMessage()?.take(MESSAGE_LIMIT), Instant.now())
         if (cause is Error) {
+            val fatal = if (cleanupFailures.get().fatal == null) summary() else null
             synchronized(this) {
-                cleanupFailures.updateAndGet { if (it.fatal == null) it.copy(fatal = summary()) else it }
+                cleanupFailures.updateAndGet { if (it.fatal == null) it.copy(fatal = fatal) else it }
                 // Deferred channel errors must never crowd out the error that cancels the execution.
                 if (deferFatal) {
                     if (deferredErrors.size + fatalCount < CLEANUP_LIMIT) deferredErrors.add(cause)
@@ -156,8 +160,11 @@ internal class ExecutionReport {
             }
             if (!deferFatal) execution.cancel()
         } else {
+            val entry = if (cleanupFailures.get().entries.size < CLEANUP_LIMIT) summary() else null
             cleanupFailures.updateAndGet {
-                val entries = if (it.entries.size < CLEANUP_LIMIT) java.util.List.copyOf(it.entries + summary()) else it.entries
+                val entries = if (entry != null && it.entries.size < CLEANUP_LIMIT) {
+                    java.util.List.copyOf(it.entries + entry)
+                } else it.entries
                 it.copy(count = it.count + 1, entries = entries)
             }
         }
@@ -167,7 +174,7 @@ internal class ExecutionReport {
         var failure = cause
         while (failure is DagExecutionException) failure = failure.cause ?: break
         val propagated = if (cause is CancellationException) StageExecutionException(path, cause) else cause
-        val details = Failure(path, worker, failure.javaClass.name, failure.message, Instant.now())
+        val details = Failure(path, worker, failure.javaClass.name, failure.safeMessage(), Instant.now())
         synchronized(this) {
             failures.add(propagated)
             failedPaths.add(details.path)
