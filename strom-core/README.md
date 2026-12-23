@@ -50,6 +50,12 @@ through inline `work { … }` or a class like `Square`. After graph validation,
 each worker calls `run()` on that same instance. Keep worker-local state inside
 the worker body and synchronize access to shared mutable state. Output order can change.
 
+`channel<Int>("numbers")` declares a `Connection<Int>` backed by a fresh queue
+for each execution. A stage accesses the queue through a port: `from(numbersChannel)`
+returns an `Input<Int>` and `to(numbersChannel)` returns an `Output<Int>`. The queue holds
+64 items by default. With `capacity = 0`, each send waits for a receiver
+instead of buffering an item (a rendezvous).
+
 ## How does Strom handle coroutine scopes?
 
 `squares.run()` creates a child scope with Kotlin's `coroutineScope` and waits
@@ -207,9 +213,44 @@ stages do not appear in the outer snapshot.
 ## Who receives each item?
 
 Workers compete for items even when they belong to different stages. If CPU
-and GPU stages both use `from(requests)`, each request goes to one worker.
+and GPU stages both use `from(requestsChannel)`, each request goes to one worker.
 Strom guarantees no particular split between them. If both an uploader and an
 archiver need every file, send each file to two separate queues instead.
+
+## How do I merge inputs safely?
+
+If both producers emit the same type, they can send to one channel, as `lookup`
+and `fetch` do in the [catalog example](../README.md#2-example-dag-with-branching-merging-and-batching).
+The consumer reads one stream until both producers finish.
+
+With **two separate inputs**, reading one to exhaustion before starting the other
+can deadlock even in an acyclic graph. Suppose `lookup` sends to both `hits` and
+`misses`. If `merge` waits for `hits` to close while `misses` is full, `lookup`
+cannot finish its next send, so it cannot close `hits`.
+
+Drain both inputs concurrently. For example, to merge two channels of product IDs
+into `idsChannel`, use `async`, `awaitAll` and `coroutineScope` from `kotlinx.coroutines`:
+
+```kotlin
+stage("merge") {
+    val inputs = listOf(from(hitsChannel), from(missesChannel))
+    val ids = to(idsChannel)
+    work {
+        coroutineScope {
+            inputs.map { input ->
+                async {
+                    for (id in input) {
+                        ids.send(id)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+}
+```
+
+Each child reads one input. The worker waits for both children, and the output
+can interleave IDs from either input.
 
 ## Who closes the queue?
 
@@ -219,7 +260,6 @@ flush a partial batch after its loop. If the last consumer returns with buffered
 items or blocked sends, the execution fails with `AbandonedQueueException` as
 the cause. Its `queuePath` identifies the queue. Producers can still finish
 cleanup after the last item is consumed, but further sends fail.
-Drain independent inputs concurrently when sequential reads could block a common producer.
 
 A worker failure stops the execution, including nested DAGs. If a worker's
 own `withTimeout` expires while its job is active, Strom reports `FAILED` with
@@ -229,7 +269,7 @@ does not guarantee a final drain.
 
 Strom tracks delivery up to the point where a stage takes an item. The stage
 owns processing after that. For required parallel work, use `async` and
-`awaitAll()` inside `coroutineScope`, as in the merge example. A `launch` child
+`awaitAll()` inside `coroutineScope`, as in the [merge example](#how-do-i-merge-inputs-safely). A `launch` child
 can time out without failing its parent, even on the last item. Awaiting the
 child makes that timeout visible to the worker. Handle optional timeouts inside
 the stage, for example with `withTimeoutOrNull` and a fallback.
@@ -240,6 +280,10 @@ Calling `send(item)` transfers ownership to Strom, even if the call throws.
 The producer must not release the item in a catch block: a consumer may have
 already taken it. The consumer owns the item once `next()` returns, including
 inside a `for` loop. Release it in `finally` or transfer it to another queue.
+
+Use `Batch` for values that need no individual cleanup. If cancellation interrupts
+a partial batch, the worker has already taken those items but hasn't sent them
+downstream. Neither channel's `onUndelivered` callback runs for those items.
 
 ```kotlin
 val buffersChannel = channel<Buffer>("buffers", capacity = 16, onUndelivered = pool::release)
@@ -331,6 +375,17 @@ can discard buffered values. Inspect `root.child("square")` on the snapshot for
 timestamps, worker counts and throughput counters. Calling `dag("resolve")`
 inside `dag("catalog")` groups its stages under `catalog/resolve` in the same
 snapshot tree. The nested DAG runs and fails with its parent.
+
+Snapshot paths include the root name. For example, in the catalog export:
+
+```kotlin
+val misses = snapshot.channel("resolve/misses")           // catalog/resolve/misses
+val fetch = snapshot.root.child("resolve").child("fetch") // catalog/resolve/fetch
+```
+
+`channel()` takes a path relative to the root. `child()` takes one immediate
+child name at a time. Micrometer uses `dag=catalog` and root-relative tags
+such as `channel=resolve/misses` and `stage=resolve/fetch`.
 
 For a stage with parallel workers, inspect `root.child("square").workerSnapshots`.
 Each entry describes one invocation of `Stage.run()`, including its path, status,

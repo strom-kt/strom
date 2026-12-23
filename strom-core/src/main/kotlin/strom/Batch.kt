@@ -1,6 +1,10 @@
 package strom
 
-/** Each worker buffers independently and flushes its partial batch on normal input exhaustion. */
+/**
+ * Each worker buffers independently and flushes its partial batch on normal input exhaustion.
+ * Use values that require no individual cleanup. On cancellation, items still in the worker's
+ * buffer belong to neither channel, so neither channel calls `onUndelivered` for them.
+ */
 public class Batch<T>(
     private val input: Input<T>,
     private val output: Output<List<T>>,

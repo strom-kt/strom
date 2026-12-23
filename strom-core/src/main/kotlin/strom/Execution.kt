@@ -51,6 +51,7 @@ public data class ExecutionSnapshot(
     val capturedAt: Instant,
     val cleanupFailures: CleanupFailures = CleanupFailures(),
 ) {
+    /** Looks up a channel by [path] relative to the DAG root, for example `resolve/misses`. */
     public fun channel(path: String): ChannelSnapshot = channels.firstOrNull { it.path == "${root.path}/$path" }
         ?: throw NoSuchElementException("No channel at ${root.path}/$path")
 }
@@ -121,6 +122,7 @@ public data class NodeSnapshot(
     val lastProgressAt: Instant?,
     val workerSnapshots: List<WorkerSnapshot> = emptyList(),
 ) {
+    /** Looks up one immediate child by [name]. Chain calls for nested stages: `child("resolve").child("fetch")`. */
     public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path == "$path/$name" }
         ?: throw NoSuchElementException("No stage or DAG at $path/$name")
 }

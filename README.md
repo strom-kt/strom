@@ -17,7 +17,7 @@ over maximum per-item throughput.
 
 ## Execution guarantees
 
-- Before starting workers, Strom rejects cycles and channels without a producer or consumer.
+- Before starting workers, Strom rejects cycles and channels without a producer or consumer. Even an acyclic graph can [deadlock when reading multiple inputs](strom-core/README.md#how-do-i-merge-inputs-safely).
 - Each execution creates fresh channels and calls each stage factory once. Workers of the same stage share the returned instance.
 - Workers compete for items. Each delivered item goes to one consumer, even when several stages read from the same channel.
 - A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
@@ -286,10 +286,12 @@ suspend fun monitor(pipeline: Dag, meters: MeterRegistry) = supervisorScope {
 }
 ```
 
-`collectEvery` samples live snapshots immediately and every 15 seconds to
-update gauges such as `strom.channel.depth`. A separate subscriber records
-`strom.execution.duration` and any remaining counter changes on completion,
-so even if both runs finish before the next sample, the timer counts both.
+`collectEvery` samples live snapshots immediately and every 15 seconds. Both
+short runs can finish between samples, so `strom.channel.depth` may never
+appear. A separate subscriber records each completion, so after `shutdown()`
+the `strom.execution.duration` timer still counts both runs. Shutdown removes
+live gauges but keeps counters and timers.
+
 Your registry controls export timing. In a service, keep the collector alive
 across requests and call `shutdown()` once after the last run.
 
@@ -297,5 +299,5 @@ across requests and call `shutdown()` once after the last run.
 
 - [strom-core](strom-core/README.md): resource ownership, failure handling and diagnosing stalled workers.
 - [strom-micrometer](strom-micrometer/README.md): meter names, aggregation and shutdown.
-- [Runnable catalog export](example/src/main/kotlin/example/Export.kt): run `./gradlew :example:run` on JDK 17 and open the printed `/snapshot` URL.
+- [Catalog pipeline](example/src/main/kotlin/example/Export.kt) and [runnable example](example/src/main/kotlin/example/Main.kt): run `./gradlew :example:run --args="2 1"` on JDK 17 for two fetch workers and one uploader. Open the printed `/snapshot` URL while the export runs. Look for `catalog/files` at `depth=2/2` with pending sends as the uploader falls behind.
 - [Building and releasing](RELEASING.md) · [MIT license](LICENSE)
