@@ -575,9 +575,12 @@ Graph construction and validation errors, ordinary cancellation and JVM `Error`s
 propagate without this wrapper.
 
 If you previously caught a specific execution failure such as `AbandonedQueueException`,
-catch `DagExecutionException` instead and check its `cause`. When a worker runs
-a separate DAG, the outer snapshot shows the outer worker and the underlying
-error. The inner `DagExecutionException` retains its own snapshot in the cause chain.
+catch `DagExecutionException` instead and check its `cause`. When a worker calls
+`inner.run()` and lets its failure propagate, both snapshots report the original
+exception type and message, including timeouts. Each names its own worker:
+the inner snapshot identifies where the failure started, and the outer snapshot
+identifies the caller. The inner `DagExecutionException` retains its snapshot in
+the cause chain.
 
 `snapshot.firstFailure` describes the first stage or worker failure, including
 initialization errors and queue violations. It can differ from the exception

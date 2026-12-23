@@ -354,6 +354,25 @@ class ExecutionTest {
     }
 
     @Test
+    fun `separate runs report the original timeout at each calling worker`() = runTest {
+        val download = dag("import") {
+            stage("download") { work { withTimeout(10) { awaitCancellation() } } }
+        }
+        val process = dag("export") { stage("process") { work { download.run() } } }
+        val outer = assertFailsWith<DagExecutionException> { process.run() }
+        val inner = assertIs<DagExecutionException>(outer.cause)
+        val stage = assertIs<StageExecutionException>(inner.cause)
+        val timeout = assertIs<TimeoutCancellationException>(stage.cause)
+        val original = assertNotNull(inner.snapshot.firstFailure)
+        val reported = assertNotNull(outer.snapshot.firstFailure)
+        assertEquals("import/download/worker-1", original.path)
+        assertEquals("export/process/worker-1", reported.path)
+        assertEquals(timeout.javaClass.name, reported.exceptionType)
+        assertEquals(original.message, reported.message)
+        assertTrue(outer.snapshot.format().contains("${timeout.javaClass.name}: ${original.message}"))
+    }
+
+    @Test
     fun `separate DAG failures keep both snapshots without embedding the inner report`() = runTest {
         val inner = dag("inner") { stage("save") { work { error("disk full\r\nretry later") } } }
         val outer = dag("outer") { stage("process") { work { inner.run() } } }

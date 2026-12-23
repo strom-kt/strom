@@ -173,7 +173,9 @@ internal class ExecutionReport {
 
     fun record(path: String, worker: Int?, cause: Throwable): CancellationException {
         var failure = cause
-        while (failure is DagExecutionException) failure = failure.cause ?: break
+        while (failure is DagExecutionException || failure is StageExecutionException) {
+            failure = failure.cause ?: break
+        }
         val propagated = if (cause is CancellationException) StageExecutionException(path, cause) else cause
         val details = Failure(path, worker, failure.javaClass.name, failure.safeMessage(), Instant.now())
         synchronized(this) {
