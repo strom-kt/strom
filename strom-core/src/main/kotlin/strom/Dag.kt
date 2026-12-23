@@ -2,18 +2,27 @@ package strom
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-public fun dag(name: String, build: DagBuilder.() -> Unit): Dag = Dag(name, build)
+/** Execution inherits the caller's dispatcher unless [dispatcher] is set. Wiring stays synchronous. */
+public fun dag(
+    name: String,
+    dispatcher: CoroutineDispatcher? = null,
+    build: DagBuilder.() -> Unit,
+): Dag = Dag(name, dispatcher, build)
 
-public class Dag internal constructor(public val name: String, private val build: DagBuilder.() -> Unit) {
+public class Dag internal constructor(
+    public val name: String,
+    private val dispatcher: CoroutineDispatcher?,
+    private val build: DagBuilder.() -> Unit,
+) {
     /** Each start builds a fresh graph. The caller chooses the supervision boundary. */
     public fun start(scope: CoroutineScope, registry: ExecutionRegistry? = null): DagExecution {
-        val root = Node(name)
+        val root = Node(name, dispatcher)
         val channels = mutableListOf<Connection<*>>()
         val report = ExecutionReport()
         DagBuilder(root, channels, report).wire(build)
@@ -30,9 +39,9 @@ public class Dag internal constructor(public val name: String, private val build
             }
         }
 
-        // A separate run inherits the caller's job and dispatcher, but not its worker's ports.
+        // A separate run inherits the caller's job, but not its worker's ports.
         val executionScope = CoroutineScope(scope.coroutineContext.minusKey(Worker))
-        val job = executionScope.async(CoroutineName("${report.id}/$name"), start = CoroutineStart.LAZY) {
+        val job = executionScope.async(root.executionContext(report), start = CoroutineStart.LAZY) {
             started = true
             val boundary = try {
                 report.execute(root)
@@ -121,18 +130,26 @@ public class DagBuilder internal constructor(
         }
     }
 
-    /** Wire ports synchronously. The returned [Stage] initializes only after graph validation. */
-    public fun stage(name: String, workers: Int = 1, factory: StageBuilder.() -> Stage) {
+    /**
+     * Wire ports synchronously. After validation, initialization, work and cleanup run on
+     * [dispatcher] or inherit the enclosing DAG's dispatcher.
+     */
+    public fun stage(
+        name: String,
+        workers: Int = 1,
+        dispatcher: CoroutineDispatcher? = null,
+        factory: StageBuilder.() -> Stage,
+    ) {
         checkWiring()
         require(workers > 0) { "Stage $name needs at least one worker" }
-        val node = parent.add(name, workers)
+        val node = parent.add(name, workers, dispatcher)
         node.operation = StageBuilder(node, channels).factory()
     }
 
-    /** A nested DAG runs as part of its parent and shares its failure boundary. */
-    public fun dag(name: String, build: DagBuilder.() -> Unit) {
+    /** A nested DAG can override its parent's dispatcher while sharing its failure boundary. */
+    public fun dag(name: String, dispatcher: CoroutineDispatcher? = null, build: DagBuilder.() -> Unit) {
         checkWiring()
-        DagBuilder(parent.add(name, 0), channels, report).wire(build)
+        DagBuilder(parent.add(name, 0, dispatcher), channels, report).wire(build)
     }
 }
 

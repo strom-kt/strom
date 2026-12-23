@@ -102,7 +102,8 @@ class Monitor(private val run: DagExecution) : AutoCloseable {
         appendLine()
         for (queue in snapshot.channels) {
             append("${queue.path} depth=${queue.estimatedDepth}/${queue.capacity} pendingSends=${queue.pendingSends}")
-            append(" pendingReceives=${queue.pendingReceives} outstanding=${queue.outstanding} status=${queue.status}")
+            append(" pendingReceives=${queue.pendingReceives} outstanding=${queue.outstanding}")
+            append(" pendingCleanup=${queue.pendingCleanup} status=${queue.status}")
             append(" sent=${queue.sent} received=${queue.received}")
             appendLine(" lastSentAt=${queue.lastSentAt} lastReceivedAt=${queue.lastReceivedAt}")
         }

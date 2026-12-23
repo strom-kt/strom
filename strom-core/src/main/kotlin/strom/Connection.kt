@@ -37,6 +37,7 @@ public class Connection<T> internal constructor(
     internal val producers = mutableSetOf<Node>()
     internal val consumers = mutableSetOf<Node>()
     private val outstanding = AtomicLong()
+    private val pendingCleanup = AtomicLong()
     private val discarded = onUndelivered?.let { Channel<T>(Channel.UNLIMITED) }
     private val channel = Channel<T>(capacity, onUndeliveredElement = ::discard)
     // hasNext() removes an item from Kotlin's channel before next() hands it to the stage.
@@ -53,8 +54,14 @@ public class Connection<T> internal constructor(
 
     private fun discard(value: T) {
         outstanding.decrementAndGet()
+        val queue = discarded ?: return
         // Kotlin's undelivered-element hook cannot suspend, even during channel cancellation.
-        discarded?.trySend(value)?.getOrThrow()
+        pendingCleanup.incrementAndGet()
+        val result = queue.trySend(value)
+        if (result.isFailure) {
+            pendingCleanup.decrementAndGet()
+            result.getOrThrow()
+        }
     }
 
     internal fun startCleanup(scope: CoroutineScope) {
@@ -66,8 +73,12 @@ public class Connection<T> internal constructor(
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) {
                     for (value in queue) {
-                        cleanup.attempt {
-                            coroutineScope { cleanup.release(value) }
+                        try {
+                            cleanup.attempt {
+                                coroutineScope { cleanup.release(value) }
+                            }
+                        } finally {
+                            pendingCleanup.decrementAndGet()
                         }
                     }
                 }
@@ -182,7 +193,7 @@ public class Connection<T> internal constructor(
             path, capacity, producers.map { it.path }, consumers.map { it.path },
             sent.get(), received.get(), pendingSends.get(), pendingReceives.get(),
             if (state == ChannelStatus.DRAINING && remaining == 0L) ChannelStatus.CLOSED else state,
-            remaining, lastSentAt.get(), lastReceivedAt.get(),
+            remaining, lastSentAt.get(), lastReceivedAt.get(), pendingCleanup.get(),
         )
     }
 }

@@ -86,41 +86,52 @@ iterator local to the worker that reads it.
 ## How does Strom handle coroutine scopes?
 
 `squares.run()` creates a child scope with Kotlin's `coroutineScope` and waits
-for the final `ExecutionSnapshot`. Workers inherit the caller's dispatcher.
+for the final `ExecutionSnapshot`.
 Cancelling the caller cancels the execution. An unhandled worker failure cancels
 the other workers, including those in nested DAGs.
 
-### Choose where blocking calls run
+### Choose a dispatcher
 
-Strom doesn't automatically select `Dispatchers.IO`. If only one stage makes
-blocking calls, switch dispatchers just for those calls. For example, replace
-the `print` stage above with a `save` stage that writes each result through a
-blocking database client:
+By default, `run()` uses the caller's dispatcher and `start(scope)` uses the
+scope's dispatcher. Nested DAGs and stages inherit their parent's dispatcher.
+Set `dispatcher` where the workload changes. For example, compute scores on
+`Dispatchers.Default` and move only the blocking database writes to `Dispatchers.IO`:
 
 ```kotlin
-stage("save") {
-    val results = from(resultsChannel)
-    work {
-        for (result in results) {
-            withContext(Dispatchers.IO) {
-                database.save(result)
+import kotlinx.coroutines.Dispatchers
+import strom.dag
+
+val export = dag("export", dispatcher = Dispatchers.Default) {
+    val scoresChannel = channel<Int>("scores")
+    stage("score") {
+        val scores = to(scoresChannel)
+        work {
+            for (product in products) {
+                scores.send(computeScore(product))
+            }
+        }
+    }
+    stage("save", workers = 2, dispatcher = Dispatchers.IO) {
+        val scores = from(scoresChannel)
+        work {
+            for (score in scores) {
+                database.save(score)
             }
         }
     }
 }
 ```
 
-The worker waits for each write to finish, then resumes on its original
-dispatcher to read the next result. The other stages keep their dispatchers.
-To choose a dispatcher for the whole DAG instead, wrap `run()`:
+`workers = 2` allows two writes at once. The dispatcher determines where those
+workers run. A nonblocking suspending client usually needs no switch. For a
+single blocking call in otherwise CPU-bound work, use Kotlin's
+`withContext(Dispatchers.IO)` around just that call.
 
-```kotlin
-val snapshot = withContext(Dispatchers.IO) {
-    squares.run()
-}
-```
-
-Both examples use `kotlinx.coroutines.Dispatchers` and `kotlinx.coroutines.withContext`.
+Strom still wires and validates the graph synchronously on the calling thread.
+After validation, the stage dispatcher covers `Stage` initialization, `work`
+and both worker and stage cleanup. Each DAG uses its own effective dispatcher
+for DAG cleanup and `onUndelivered` on channels it declares. Changing dispatchers
+doesn't change which scope owns or cancels the execution.
 
 ### Inspect or cancel a running execution
 
@@ -331,6 +342,25 @@ Register cleanup immediately after acquisition. Each worker releases its buffer
 when it exits. The stage closes the client once all its workers finish cleanup.
 If initialization fails, Strom still runs the callbacks registered so far.
 Without shared setup, return `work` directly from `stage`.
+
+If opening and closing the client block, prefer `dispatcher = Dispatchers.IO`
+on the stage. If you switch only for acquisition, **register cleanup before
+leaving `withContext`**. Cancellation can prevent the caller from receiving
+the newly opened client. The callback runs on the stage dispatcher, so switch
+again if closing also blocks:
+
+```kotlin
+// Inside Stage, using kotlinx.coroutines.withContext
+val client = withContext(Dispatchers.IO) {
+    val opened = createClient()
+    onCleanup {
+        withContext(Dispatchers.IO) {
+            opened.close()
+        }
+    }
+    opened
+}
+```
 
 If you send pooled buffers downstream, keep the pool open until all consumers
 and `onUndelivered` callbacks finish. On cancellation, each DAG discards its
@@ -660,6 +690,13 @@ subtracts pending sends from `outstanding` and limits the result to the buffer's
 capacity. A cancelled receive can discard an item after a successful send, so
 `sent - received` can stay positive even when the queue is empty. In-flight
 operations and independently sampled counters can still cause brief inaccuracies.
+
+If all stages have finished but the run is still active, check `pendingCleanup`
+on each channel. It counts discarded items waiting for `onUndelivered` plus
+those whose callback is still running, even on a `CLOSED` or `CANCELLED`
+channel. These items no longer count toward `outstanding` or `estimatedDepth`.
+Each batch counts as one channel item. A callback that throws leaves the
+backlog and appears in `cleanupFailures`.
 
 Inspect `root.child("square")` on the snapshot for
 timestamps, worker counts and throughput counters. Calling `dag("resolve")`

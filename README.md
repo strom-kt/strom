@@ -16,8 +16,9 @@ adjust batch sizes for database writes and choose how much to buffer between
 stages. When a buffer fills, producers suspend until consumers make room.
 This backpressure lets each stage run as fast as downstream capacity allows.
 
-Strom runs the graph in your Kotlin coroutine scope. Execution snapshots help
-you find bottlenecks without a separate execution engine or monitoring backend.
+Strom runs the graph in your Kotlin coroutine scope. You can [choose a dispatcher](strom-core/README.md#choose-a-dispatcher)
+for a whole DAG or a single stage. Execution snapshots help you find bottlenecks
+without a separate execution engine or monitoring backend.
 
 ## Execution guarantees
 

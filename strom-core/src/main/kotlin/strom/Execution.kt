@@ -1,6 +1,7 @@
 package strom
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -18,6 +19,7 @@ import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.EmptyCoroutineContext
 
 public class DagExecution internal constructor(
     private val root: Node,
@@ -261,6 +263,8 @@ public data class ChannelSnapshot(
     val outstanding: Long,
     val lastSentAt: Instant?,
     val lastReceivedAt: Instant?,
+    /** Discarded items queued for or currently running `onUndelivered`. */
+    val pendingCleanup: Long = 0,
 ) {
     /** Exclude pending sends and items discarded after a successful send. */
     public val estimatedDepth: Long get() = (outstanding - pendingSends).coerceIn(0L, capacity.toLong())
@@ -273,6 +277,7 @@ internal fun AtomicReference<Instant?>.advanceTo(time: Instant) {
 
 internal class Node(
     val name: String,
+    private val dispatcher: CoroutineDispatcher?,
     private val workers: Int = 0,
     val path: String = name,
     val cleanupPath: String = "dag:$name",
@@ -295,10 +300,13 @@ internal class Node(
     @Volatile private var startedAt: Instant? = null
     @Volatile private var finishedAt: Instant? = null
 
-    fun add(name: String, workers: Int): Node {
+    fun executionContext(report: ExecutionReport) =
+        CoroutineName("${report.id}/$path") + (dispatcher ?: EmptyCoroutineContext)
+
+    fun add(name: String, workers: Int, dispatcher: CoroutineDispatcher?): Node {
         require(children.none { it.name == name }) { "Duplicate node: $path/$name" }
         val kind = if (workers == 0) "dag" else "stage"
-        return Node(name, workers, "$path/$name", "$cleanupPath/$kind:$name").also { children.add(it) }
+        return Node(name, dispatcher, workers, "$path/$name", "$cleanupPath/$kind:$name").also { children.add(it) }
     }
 
     suspend fun execute(report: ExecutionReport): Unit {
@@ -332,7 +340,7 @@ internal class Node(
                     localChannels.forEach { it.startCleanup(this) }
                     coroutineScope {
                         children.map { child ->
-                            async(CoroutineName("${report.id}/${child.path}")) { child.execute(report) }
+                            async(child.executionContext(report)) { child.execute(report) }
                         }.awaitAll()
                     }
                 } catch (cause: Throwable) {

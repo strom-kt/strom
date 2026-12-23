@@ -74,6 +74,7 @@ return to zero on the next sample without matching activity. Ages are seconds.
 | `strom.execution.progress.age.max`, `strom.stage.worker.progress.age.max` | Longest time since a transfer, or since start if none. A waiting worker is still active. |
 | `strom.channel.depth`, `strom.channel.full`, `strom.channel.empty` | Total estimated depth and counts of full or empty live buffers. Rendezvous channels have no buffer. |
 | `strom.channel.pending.sends`, `strom.channel.pending.receives` | Total in-flight operations. |
+| `strom.channel.pending.cleanup` | Discarded items queued for or running `onUndelivered`, including on closed, cancelled and rendezvous channels. |
 | `strom.channel.send.age.max`, `strom.channel.receive.age.max` | Age of the oldest pending operation in each direction. |
 
 A sustained full buffer with an aging send suggests backpressure. Inspect the

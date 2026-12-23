@@ -49,6 +49,7 @@ internal class LiveGauges(private val meters: MeterRegistry) {
                 val tags = dag.and("channel", channel.path.relativeTo(root))
                 sum("strom.channel.pending.sends", tags, channel.pendingSends)
                 sum("strom.channel.pending.receives", tags, channel.pendingReceives)
+                sum("strom.channel.pending.cleanup", tags, channel.pendingCleanup)
                 if (channel.capacity == 0) continue
                 val depth = channel.estimatedDepth
                 sum("strom.channel.depth", tags, depth)

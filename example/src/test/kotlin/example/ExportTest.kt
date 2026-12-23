@@ -71,6 +71,7 @@ class ExportTest {
             assertTrue("lastProgressAt=${state.root.lastProgressAt}" in live)
             val line = live.lineSequence().single { it.startsWith("catalog/files ") }
             assertTrue("depth=2/2 pendingSends=1 pendingReceives=0" in line)
+            assertTrue("pendingCleanup=0" in line)
             assertTrue("status=OPEN sent=4 received=2" in line)
             assertTrue("lastSentAt=${files.lastSentAt} lastReceivedAt=${files.lastReceivedAt}" in line)
             release.complete(Unit)

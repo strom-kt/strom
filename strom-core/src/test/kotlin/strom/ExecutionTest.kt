@@ -13,9 +13,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -27,13 +29,83 @@ import kotlin.test.assertTrue
 
 class ExecutionTest {
     @Test
+    fun `each run inherits its caller unless the DAG selects a dispatcher`() = runTest {
+        val caller = currentCoroutineContext()[ContinuationInterceptor]
+        val other = StandardTestDispatcher(testScheduler)
+        val seen = mutableListOf<ContinuationInterceptor?>()
+        val pipeline = dag("export") {
+            dag("nested") {
+                stage("write") {
+                    work { seen.add(currentCoroutineContext()[ContinuationInterceptor]) }
+                }
+            }
+        }
+        pipeline.run()
+        withContext(other) { pipeline.start(this).await() }
+        assertEquals(listOf(caller, other), seen)
+    }
+
+    @Test
+    fun `dispatcher overrides preserve cancellation and cleanup ownership`() = runTest {
+        val root = StandardTestDispatcher(testScheduler)
+        val nested = StandardTestDispatcher(testScheduler)
+        val writer = StandardTestDispatcher(testScheduler)
+        val sent = CompletableDeferred<Unit>()
+        val events = mutableListOf<Pair<String, ContinuationInterceptor?>>()
+        suspend fun record(event: String) {
+            events.add(event to currentCoroutineContext()[ContinuationInterceptor])
+        }
+        val pipeline = dag("export", dispatcher = root) {
+            onCleanup { record("root") }
+            dag("save", dispatcher = nested) {
+                onCleanup { record("nested") }
+                val rowsChannel = channel<Int>("rows") { record("release $it") }
+                stage("read") {
+                    val rows = to(rowsChannel)
+                    work {
+                        record("read")
+                        rows.send(42)
+                        sent.complete(Unit)
+                    }
+                }
+                stage("write", dispatcher = writer) {
+                    from(rowsChannel)
+                    Stage {
+                        record("initialize")
+                        onCleanup { record("stage") }
+                        work {
+                            onCleanup { record("worker") }
+                            sent.await()
+                            record("write")
+                            awaitCancellation()
+                        }
+                    }
+                }
+            }
+        }
+        val execution = pipeline.start(this)
+        testScheduler.runCurrent()
+        execution.cancel()
+        assertFailsWith<CancellationException> { execution.await() }
+        assertEquals(
+            mapOf<String, ContinuationInterceptor?>(
+                "read" to nested, "initialize" to writer, "write" to writer,
+                "worker" to writer, "stage" to writer, "release 42" to nested,
+                "nested" to nested, "root" to root,
+            ),
+            events.toMap(),
+        )
+        assertEquals(listOf("worker", "stage", "release 42", "nested", "root"), events.takeLast(5).map { it.first })
+    }
+
+    @Test
     fun `worker names distinguish concurrent runs and cleanup cannot overwrite the first failure`() = runTest {
         val names = mutableListOf<String>()
         val cleanupAttempts = mutableSetOf<String>()
         val pipeline = dag("export") {
             val ready = CompletableDeferred<Unit>()
             dag("resolve") {
-                stage("fetch", workers = 2) {
+                stage("fetch", workers = 2, dispatcher = StandardTestDispatcher(testScheduler)) {
                     work {
                         val name = currentCoroutineContext()[CoroutineName]!!.name
                         names.add(name)

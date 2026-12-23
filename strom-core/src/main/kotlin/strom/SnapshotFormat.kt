@@ -51,6 +51,7 @@ public fun ExecutionSnapshot.format(): String = buildString {
                 append("  depth≈${channel.estimatedDepth}  pendingSends=${channel.pendingSends}")
                 append("  pendingReceives=${channel.pendingReceives}")
             }
+            if (channel.pendingCleanup > 0) append("  pendingCleanup=${channel.pendingCleanup}")
         }
     }
 

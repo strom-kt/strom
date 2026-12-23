@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -16,7 +17,9 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import strom.ChannelStatus
 import strom.DagExecutionException
 import strom.ExecutionRegistry
 import strom.ExecutionSnapshot
@@ -27,6 +30,7 @@ import strom.Status
 import strom.SubscriptionOverflowException
 import strom.WorkerSnapshot
 import strom.dag
+import strom.format
 import java.time.Instant
 import java.util.UUID
 import kotlin.test.Test
@@ -79,6 +83,43 @@ class StromMetricsTest {
         assertEquals(39.5, gauge("channel.send.age.max"))
         live.update(listOf(sample(3)))
         assertEquals(2.5, gauge("channel.send.age.max"))
+    }
+
+    @Test
+    fun `closed channels expose queued and running cleanup until the last release finishes`() = runTest {
+        val metrics = StromMetrics(registry, meters, backgroundScope)
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val run = dag("export") {
+            val items = channel<Int>("items", capacity = 0) { item ->
+                if (item == 1) first.await() else second.await()
+            }
+            stage("source") {
+                val output = to(items)
+                work { for (item in 1..2) withTimeoutOrNull(10) { output.send(item) } }
+            }
+            stage("sink") {
+                val input = from(items)
+                work { delay(30); for (item in input) error("unexpected $item") }
+            }
+        }.start(this, registry)
+        testScheduler.advanceUntilIdle()
+        val live = run.snapshot()
+        assertTrue(live.root.children.all { it.status == Status.COMPLETED })
+        assertEquals(ChannelStatus.CLOSED, live.channel("items").status)
+        assertEquals(2L, live.channel("items").pendingCleanup)
+        assertTrue("pendingCleanup=2" in live.format())
+        metrics.collect()
+        assertEquals(2.0, gauge("channel.pending.cleanup"))
+        first.complete(Unit)
+        testScheduler.runCurrent()
+        metrics.collect()
+        assertEquals(1.0, gauge("channel.pending.cleanup"))
+        second.complete(Unit)
+        assertEquals(0L, run.await().channel("items").pendingCleanup)
+        metrics.collect()
+        assertEquals(0.0, gauge("channel.pending.cleanup"))
+        metrics.shutdown()
     }
 
     @Test
