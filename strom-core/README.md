@@ -246,8 +246,9 @@ If you share a component across runs, its dependencies must support concurrent c
 Register `onCleanup` where the resource belongs. Cancellation travels down the
 execution tree. Cleanup travels back up: each worker waits for its attached child
 coroutines, each stage waits for its workers and initialization children, and each
-DAG waits for its stages and nested DAGs. A failure signals cancellation to
-siblings without waiting for local cleanup. Siblings can clean up concurrently;
+DAG waits for its stages and nested DAGs. When a failure reaches Strom's worker
+or stage scope, Strom signals cancellation to siblings before running that
+scope's `onCleanup` callbacks. Siblings can clean up concurrently;
 avoid making one sibling's cleanup depend on another's. Release shared resources
 in their common DAG instead.
 
@@ -270,7 +271,12 @@ work {
 }
 ```
 
-Both tasks finish before worker cleanup starts. If a child must keep running
+Both tasks finish before worker cleanup starts. If `refreshProducts()` fails,
+Kotlin cancels `refreshPrices()` and waits for it to finish, including its
+`finally` blocks, before `coroutineScope` rethrows the failure. Other stages
+can still process and commit work during that time.
+
+If a child must keep running
 after the `work` body returns, launch it with `CoroutineScope(currentCoroutineContext()).launch`
 so the worker still waits for it before releasing resources.
 
