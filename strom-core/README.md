@@ -50,17 +50,84 @@ through inline `work { … }` or a class like `Square`. After graph validation,
 each worker calls `run()` on that same instance. Keep worker-local state inside
 the worker body and synchronize access to shared mutable state. Output order can change.
 
-If you're upgrading from an earlier snapshot, rename inline stage bodies from
-`run { … }` to `work { … }`. Kotlin's `run { … }` now executes immediately.
+## How does Strom handle coroutine scopes?
 
-Call `squares.run()` to get the final `ExecutionSnapshot`. To inspect or cancel
-the execution while it runs, use `val run = squares.start(scope)`. Here `scope`
-is the Kotlin `CoroutineScope` that owns the execution. Cancelling the scope
-cancels the execution too.
+`squares.run()` creates a child scope with Kotlin's `coroutineScope` and waits
+for the final `ExecutionSnapshot`. Workers inherit the caller's dispatcher.
+Cancelling the caller cancels the execution. An unhandled worker failure cancels
+the other workers, including those in nested DAGs.
 
-Call `run.snapshot()` to inspect progress or `run.cancel()` to cancel just this
-execution. `run.await()` returns the same final snapshot or throws the same
-exception as `squares.run()`.
+### Choose where blocking calls run
+
+Strom doesn't automatically select `Dispatchers.IO`. If only one stage makes
+blocking calls, switch dispatchers just for those calls. For example, replace
+the `print` stage above with a `save` stage that writes each result through a
+blocking database client:
+
+```kotlin
+stage("save") {
+    val results = from(resultsChannel)
+    work {
+        for (result in results) {
+            withContext(Dispatchers.IO) {
+                database.save(result)
+            }
+        }
+    }
+}
+```
+
+The worker waits for each write to finish, then resumes on its original
+dispatcher to read the next result. The other stages keep their dispatchers.
+To choose a dispatcher for the whole DAG instead, wrap `run()`:
+
+```kotlin
+val snapshot = withContext(Dispatchers.IO) {
+    squares.run()
+}
+```
+
+Both examples use `kotlinx.coroutines.Dispatchers` and `kotlinx.coroutines.withContext`.
+
+### Inspect or cancel a running execution
+
+`squares.start(scope)` returns a handle. The supplied `CoroutineScope` owns
+the execution. Cancelling the scope cancels all its children, while
+`execution.cancel()` cancels just that execution.
+
+```kotlin
+coroutineScope {
+    val execution = squares.start(this)
+    println(execution.snapshot().format())
+    execution.await()
+}
+```
+
+`await()` returns the final snapshot or throws `DagExecutionException` on
+execution failure, just like `run()`.
+
+### Run independent executions
+
+In a regular scope, one failed execution can cancel its siblings before you
+catch the failure from `await()`. Use `supervisorScope` to let the other
+execution continue:
+
+```kotlin
+supervisorScope {
+    val first = squares.start(this)
+    val second = squares.start(this)
+    for (execution in listOf(first, second)) {
+        try {
+            execution.await()
+        } catch (failure: DagExecutionException) {
+            println(failure.snapshot.format())
+        }
+    }
+}
+```
+
+Supervision isolates executions from each other. Workers within each DAG still
+fail together, and cancelling the parent still cancels both executions.
 
 ## Reuse a component across executions
 
@@ -157,9 +224,8 @@ Drain independent inputs concurrently when sequential reads could block a common
 A worker failure stops the execution, including nested DAGs. If a worker's
 own `withTimeout` expires while its job is active, Strom reports `FAILED` with
 the stage path and original exception. Cancelling the run or its parent instead
-reports `CANCELLED`. Start independent executions under `supervisorScope` and handle each `await()` failure
-there. Parent cancellation still reaches them all. Send recoverable errors as
-ordinary data; fatal cancellation does not guarantee a final drain.
+reports `CANCELLED`. Send recoverable errors as ordinary data. Cancellation
+does not guarantee a final drain.
 
 Strom tracks delivery up to the point where a stage takes an item. The stage
 owns processing after that. For required parallel work, use `async` and
