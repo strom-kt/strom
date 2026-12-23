@@ -48,7 +48,7 @@ public class Connection<T> internal constructor(
             onUndelivered?.invoke(value)
         } catch (failure: Throwable) {
             // Kotlin can route errors from a cancelled send to the uncaught handler.
-            report.recordCleanup(path, failure)
+            report.recordCleanup(path, failure, deferFatal = true)
         }
     }
 

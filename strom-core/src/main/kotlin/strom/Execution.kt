@@ -93,7 +93,7 @@ internal class ExecutionReport {
     val cleanupFailures = AtomicReference(CleanupFailures())
     private val failures = mutableListOf<Throwable>()
     private val failedPaths = mutableSetOf<String>()
-    private val fatalCleanup = mutableListOf<Error>()
+    private val deferredErrors = mutableListOf<Error>()
     private lateinit var execution: Job
 
     suspend fun execute(root: Node): Unit = coroutineScope {
@@ -105,11 +105,13 @@ internal class ExecutionReport {
     // when this scope starts failing, before a child can wait for a sibling during cleanup.
     @OptIn(InternalCoroutinesApi::class)
     suspend fun runScope(path: String, worker: Int?, block: suspend CoroutineScope.() -> Unit) {
+        val parent = currentCoroutineContext().job
         var reported: CancellationException? = null
         try {
             coroutineScope {
                 coroutineContext.job.invokeOnCompletion(onCancelling = true) { cause ->
-                    if (cause != null && cause !is CancellationException) {
+                    // A local timeout escapes as cancellation while the enclosing job is still active.
+                    if (cause != null && (cause !is CancellationException || parent.isActive)) {
                         reported = record(path, worker, cause)
                     }
                 }
@@ -117,18 +119,19 @@ internal class ExecutionReport {
             }
         } catch (cause: Throwable) {
             reported?.let { throw it }
-            if (cause is CancellationException && !currentCoroutineContext().isActive) throw cause
+            if (cause is CancellationException && !parent.isActive) throw cause
             throw record(path, worker, cause)
         }
     }
 
-    fun recordCleanup(path: String, cause: Throwable) {
+    fun recordCleanup(path: String, cause: Throwable, deferFatal: Boolean = false) {
         val failure = CleanupFailure(path, cause.javaClass.name, cause.message, Instant.now())
         if (cause is Error) {
             synchronized(this) {
-                fatalCleanup.add(cause)
-                if (fatalCleanup.size == 1) cleanupFailures.updateAndGet { it.copy(fatal = failure) }
+                cleanupFailures.updateAndGet { if (it.fatal == null) it.copy(fatal = failure) else it }
+                if (deferFatal) deferredErrors.add(cause) else failures.add(cause)
             }
+            if (!deferFatal) execution.cancel()
         } else {
             cleanupFailures.updateAndGet { it.copy(count = it.count + 1, first = it.first ?: failure) }
         }
@@ -144,7 +147,7 @@ internal class ExecutionReport {
             failedPaths.add(details.path)
             firstFailure.compareAndSet(null, details)
         }
-        cancelExecution()
+        execution.cancel()
         // Propagate cancellation up the tree. Rethrow the recorded failures once, after cleanup.
         return CancellationException("Stage $path failed", propagated)
     }
@@ -152,20 +155,14 @@ internal class ExecutionReport {
     @Synchronized
     fun failed(path: String): Boolean = failedPaths.any { it == path || it.startsWith("$path/") }
 
-    fun cancelExecution() = execution.cancel()
-
-    // Once cancellation starts, Kotlin may only propagate the first child to finish cleanup.
+    // Record the initiator before signalling cancellation. Children can finish in any order.
     fun outcome(boundary: Throwable?): Throwable? {
         if (boundary != null && boundary !is CancellationException) failures.add(boundary)
-        var primary = failures.firstOrNull() ?: fatalCleanup.firstOrNull() ?: return boundary
+        failures.addAll(deferredErrors)
+        val primary = failures.firstOrNull() ?: return boundary
         for (other in failures) {
-            if (primary.containsFailure(other)) continue
-            // Kotlin may already have attached our first failure to the escaping exception.
-            if (other.containsFailure(primary)) primary = other else primary.addSuppressed(other)
-        }
-        for (fatal in fatalCleanup) {
-            // A cleanup error wrapping the primary stays in diagnostics; suppressing it would form a cycle.
-            if (!primary.containsFailure(fatal) && !fatal.containsFailure(primary)) primary.addSuppressed(fatal)
+            // Avoid duplicating Kotlin's suppressed failures or creating a cycle back to the initiator.
+            if (!primary.containsFailure(other) && !other.containsFailure(primary)) primary.addSuppressed(other)
         }
         return primary
     }

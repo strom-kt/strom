@@ -379,9 +379,10 @@ items or blocked sends, the execution fails with `AbandonedQueueException` as
 the cause. Its `queuePath` identifies the queue. Producers can still finish
 cleanup after the last item is consumed, but further sends fail.
 
-A worker failure stops the execution, including nested DAGs. If a worker's
-own `withTimeout` expires while its job is active, Strom reports `FAILED` with
-the stage path and original exception. Cancelling the run or its parent instead
+A worker failure stops the execution, including nested DAGs. If a timeout escapes
+stage initialization or `work` while the enclosing job is active, Strom signals
+cancellation to siblings before waiting for attached children to finish cleanup.
+It reports `FAILED` with the stage path and original exception. Cancelling the run or its parent instead
 reports `CANCELLED`. Send recoverable errors as ordinary data. Cancellation
 does not guarantee a final drain.
 
@@ -431,9 +432,10 @@ or `await()` includes these diagnostics.
 callback. It includes the path, type, message and time without changing
 the ordinary exception count or `firstFailure`. An `Error` in `onCleanup` cancels
 the remaining work. An `Error` in `onUndelivered` is deferred until the run ends.
-Strom rethrows the error after cleanup, even for a cancelled send. If the stage already
-failed with a non-cancellation exception, that exception stays primary and
-the cleanup error appears in its suppressed exceptions. If the cleanup error
+The first failure to trigger cancellation stays primary. If `onCleanup` triggers
+cancellation, Strom rethrows that `Error` after cleanup and suppresses independent
+failures from siblings shutting down. If a worker failed first, its exception
+stays primary and the cleanup error is suppressed. If the cleanup error
 already wraps the primary exception, Strom keeps it in `cleanupFailures.fatal`
 without attaching it back to its cause, which would create a cycle.
 

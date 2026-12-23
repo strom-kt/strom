@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -22,6 +24,91 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LifecycleTest {
+    @Test
+    fun `local timeouts stop siblings before attached children finish cleanup`() = runTest {
+        for (duringSetup in listOf(false, true)) {
+            val events = mutableListOf<String>()
+            suspend fun timeOut(): Nothing {
+                CoroutineScope(currentCoroutineContext()).launch {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        withContext(NonCancellable) { delay(100) }
+                        events.add("child closed")
+                    }
+                }
+                withTimeout(10) { awaitCancellation() }
+            }
+            val failure = assertFailsWith<DagExecutionException> {
+                dag("export") {
+                    stage("save") {
+                        work {
+                            try {
+                                delay(50)
+                                events.add("committed")
+                            } finally {
+                                events.add("save stopped")
+                            }
+                        }
+                    }
+                    stage("fetch") {
+                        Stage {
+                            if (duringSetup) timeOut()
+                            work { timeOut() }
+                        }
+                    }
+                }.run()
+            }
+            assertEquals(listOf("save stopped", "child closed"), events)
+            assertEquals(Status.CANCELLED, failure.snapshot.root.child("save").status)
+            assertEquals(if (duringSetup) "export/fetch" else "export/fetch/worker-1", failure.snapshot.firstFailure?.path)
+            assertIs<TimeoutCancellationException>(assertIs<StageExecutionException>(failure.cause).cause)
+            assertTrue(failure.cause!!.suppressed.isEmpty())
+        }
+    }
+
+    @Test
+    fun `timeout of the parent remains ordinary cancellation`() = runTest {
+        lateinit var execution: DagExecution
+        assertFailsWith<TimeoutCancellationException> {
+            withTimeout(10) {
+                execution = dag("export") {
+                    stage("fetch") { work { awaitCancellation() } }
+                }.start(this)
+                execution.await()
+            }
+        }
+        val snapshot = execution.snapshot()
+        assertNull(snapshot.firstFailure)
+        assertEquals(Status.CANCELLED, snapshot.root.status)
+        assertEquals(Status.CANCELLED, snapshot.root.child("fetch").workerSnapshots.single().status)
+    }
+
+    @Test
+    fun `fatal cleanup initiating cancellation stays primary when a sibling fails on exit`() = runTest {
+        val ready = CompletableDeferred<Unit>()
+        val fatal = assertFailsWith<InternalError> {
+            dag("export") {
+                stage("wait") {
+                    work {
+                        ready.complete(Unit)
+                        try { awaitCancellation() } finally { error("secondary") }
+                    }
+                }
+                stage("fetch") {
+                    work {
+                        ready.await()
+                        onCleanup { throw InternalError("fatal") }
+                    }
+                }
+            }.run()
+        }
+        assertEquals("fatal", fatal.message)
+        // Coroutine debug mode can wrap the original error when run() resumes.
+        val suppressed = generateSequence<Throwable>(fatal) { it.cause }.flatMap { it.suppressed.asSequence() }
+        assertEquals("secondary", assertIs<IllegalStateException>(suppressed.single()).message)
+    }
+
     @Test
     fun `initialization child failure cancels a sibling before waiting for worker cleanup`() = runTest {
         val ready = CompletableDeferred<Unit>()

@@ -36,11 +36,19 @@ public sealed class CleanupScope {
     internal suspend fun cleanup(path: String, report: ExecutionReport) {
         val stack = synchronized(this) { checkNotNull(callbacks).also { callbacks = null } }
         for (callback in stack.asReversed()) {
+            var fatal: Error? = null
             try {
-                withContext(NonCancellable) { CleanupContext.callback() }
+                withContext(NonCancellable) {
+                    try {
+                        CleanupContext.callback()
+                    } catch (error: Error) {
+                        // Keep the original error before stack recovery copies it across withContext.
+                        fatal = error
+                        throw error
+                    }
+                }
             } catch (failure: Throwable) {
-                report.recordCleanup(path, failure)
-                if (failure is Error) report.cancelExecution()
+                report.recordCleanup(path, fatal ?: failure)
             }
         }
     }
