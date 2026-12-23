@@ -112,7 +112,8 @@ public class DagBuilder internal constructor(
         require(cleanupWorkers > 0) { "Channel $name needs at least one cleanup worker" }
         val path = parent.path + "/" + name
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
-        return Connection(path, capacity, cleanupWorkers, onUndelivered, report).also {
+        val cleanupPath = "${parent.cleanupPath}/channel:$name"
+        return Connection(path, cleanupPath, capacity, cleanupWorkers, onUndelivered, report).also {
             channels.add(it)
             parent.localChannels.add(it)
         }

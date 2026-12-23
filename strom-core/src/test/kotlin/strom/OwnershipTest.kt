@@ -19,6 +19,32 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class OwnershipTest {
+    @Test
+    fun `cleanup distinguishes a channel and stage with the same name without changing lookups`() = runTest {
+        val run = dag("export") {
+            dag("catalog") {
+                val items = channel<Int>("fetch") { error("close") }
+                stage("fetch") {
+                    val output = to(items)
+                    Stage {
+                        onCleanup { error("close") }
+                        work { output.send(1) }
+                    }
+                }
+                stage("wait") { from(items); work { awaitCancellation() } }
+            }
+        }.start(this)
+        testScheduler.runCurrent()
+        run.cancel()
+        assertFailsWith<CancellationException> { run.await() }
+        val snapshot = run.snapshot()
+        assertEquals("export/catalog/fetch", snapshot.channel("catalog/fetch").path)
+        assertEquals("export/catalog/fetch", snapshot.root.child("catalog").child("fetch").path)
+        val paths = listOf("dag:export/dag:catalog/stage:fetch", "dag:export/dag:catalog/channel:fetch")
+        assertEquals(paths, snapshot.cleanupFailures.entries.map { it.path })
+        assertTrue(paths.all { it in snapshot.format() })
+    }
+
     private class BrokenMessage : Exception() {
         override val message: String get() = error("cannot render message")
     }
@@ -49,7 +75,7 @@ class OwnershipTest {
         assertEquals(listOf(1, 2, 3), released.sorted())
         val cleanup = failure.snapshot.cleanupFailures
         assertEquals(4L, cleanup.count)
-        assertEquals(3, cleanup.entries.count { it.path == "export/items" })
+        assertEquals(3, cleanup.entries.count { it.path == "dag:export/channel:items" })
         assertTrue(cleanup.entries.all { it.message == null && it.exceptionType == BrokenMessage::class.java.name })
     }
 
@@ -79,7 +105,7 @@ class OwnershipTest {
         val cleanup = execution.snapshot().cleanupFailures
         assertEquals(2L, cleanup.count)
         assertEquals(listOf("release 1", "release 3"), cleanup.entries.map { it.message })
-        assertTrue(cleanup.entries.all { it.path == "export/batches" })
+        assertTrue(cleanup.entries.all { it.path == "dag:export/channel:batches" })
     }
 
     @Test
@@ -143,7 +169,7 @@ class OwnershipTest {
         assertEquals((1..6).toList(), released.sorted())
         val cleanup = run.snapshot().cleanupFailures
         assertEquals(3L, cleanup.count)
-        assertTrue(cleanup.entries.all { it.path == "export/nested/items" })
+        assertTrue(cleanup.entries.all { it.path == "dag:export/dag:nested/channel:items" })
     }
 
     @Test
@@ -212,7 +238,7 @@ class OwnershipTest {
             assertEquals(Status.FAILED, execution.snapshot().root.status)
             assertEquals(0L, execution.snapshot().cleanupFailures.count)
             val fatal = assertNotNull(execution.snapshot().cleanupFailures.fatal)
-            assertEquals("export/items", fatal.path)
+            assertEquals("dag:export/channel:items", fatal.path)
             assertEquals(InternalError::class.java.name, fatal.exceptionType)
             assertEquals(failure.message, fatal.message)
         }
@@ -250,8 +276,8 @@ class OwnershipTest {
         assertEquals(failure.message, fatal.message)
         assertTrue(fatal.occurredAt <= snapshot.capturedAt)
         val summary = snapshot.format()
-        assertTrue("export/items  java.io.IOException: ordinary" in summary)
-        assertTrue("export/items  java.lang.InternalError: fatal 1" in summary)
+        assertTrue("dag:export/channel:items  java.io.IOException: ordinary" in summary)
+        assertTrue("dag:export/channel:items  java.lang.InternalError: fatal 1" in summary)
     }
 
     @Test
@@ -305,9 +331,9 @@ class OwnershipTest {
         assertNull(snapshot.firstFailure)
         assertEquals(Status.CANCELLED, snapshot.root.status)
         assertEquals(4L, snapshot.cleanupFailures.count)
-        assertEquals(List(4) { "export/a" }, snapshot.cleanupFailures.entries.map { it.path })
+        assertEquals(List(4) { "dag:export/channel:a" }, snapshot.cleanupFailures.entries.map { it.path })
         val first = assertNotNull(snapshot.cleanupFailures.first)
-        assertEquals("export/a", first.path)
+        assertEquals("dag:export/channel:a", first.path)
         assertEquals(IOException::class.java.name, first.exceptionType)
         assertEquals("release failed", first.message)
     }
@@ -332,7 +358,7 @@ class OwnershipTest {
         assertEquals(Status.COMPLETED, snapshot.root.status)
         assertNull(snapshot.firstFailure)
         assertEquals(1L, snapshot.cleanupFailures.count)
-        assertEquals("export/nested/items", snapshot.cleanupFailures.first?.path)
+        assertEquals("dag:export/dag:nested/channel:items", snapshot.cleanupFailures.first?.path)
     }
 
     @Test

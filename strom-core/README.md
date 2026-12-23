@@ -509,6 +509,12 @@ message (up to 1,024 characters) and time. `first` returns the first entry or
 `null`. `omitted` counts the rest. `snapshot.format()` shows the retained
 entries and how many were omitted.
 
+`CleanupFailure.path` labels each segment so a stage and a channel with the
+same name are easy to tell apart: `dag:export/stage:fetch` and
+`dag:export/channel:fetch`. A worker in a nested DAG might report
+`dag:export/dag:catalog/stage:fetch/worker:1`. Use plain names for snapshot
+lookups, such as `snapshot.channel("fetch")`.
+
 `cleanupFailures.fatal` describes the first JVM `Error` from a cleanup
 callback. It includes the path, type, message and time without changing
 the ordinary exception count or `firstFailure`. An `Error` in `onCleanup` cancels

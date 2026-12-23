@@ -42,10 +42,10 @@ class LifecycleTest {
         assertEquals(13L, cleanup.count)
         assertEquals(3L, cleanup.omitted)
         assertEquals(TimeoutCancellationException::class.java.name, cleanup.first?.exceptionType)
-        assertEquals("export/fetch/worker-1", cleanup.first?.path)
+        assertEquals("dag:export/stage:fetch/worker:1", cleanup.first?.path)
         assertEquals("x".repeat(1024), cleanup.entries[1].message)
-        assertEquals("export/fetch", cleanup.entries[2].path)
-        assertEquals(List(7) { "export" }, cleanup.entries.drop(3).map { it.path })
+        assertEquals("dag:export/stage:fetch", cleanup.entries[2].path)
+        assertEquals(List(7) { "dag:export" }, cleanup.entries.drop(3).map { it.path })
         assertEquals((9 downTo 3).map { "root $it" }, cleanup.entries.drop(3).map { it.message })
         val formatted = snapshot.format()
         assertTrue("root 3" in formatted && "root 2" !in formatted && "3 more omitted" in formatted)
@@ -293,7 +293,7 @@ class LifecycleTest {
         run.cancel()
         assertFailsWith<CancellationException> { run.await() }
         assertEquals(listOf("child", "worker", "stage", "discard 1", "flush", "nested", "root"), events)
-        assertEquals("export/nested", run.snapshot().cleanupFailures.first?.path)
+        assertEquals("dag:export/dag:nested", run.snapshot().cleanupFailures.first?.path)
         assertNull(run.snapshot().firstFailure)
     }
 
@@ -596,7 +596,7 @@ class LifecycleTest {
         assertTrue(closed)
         assertIs<StageExecutionException>(failure.cause)
         assertEquals("export/fetch", failure.snapshot.firstFailure?.path)
-        assertEquals("export/fetch", failure.snapshot.cleanupFailures.first?.path)
+        assertEquals("dag:export/stage:fetch", failure.snapshot.cleanupFailures.first?.path)
         assertTrue(failure.snapshot.root.child("fetch").workerSnapshots.all { it.status == Status.CANCELLED })
     }
 
@@ -621,8 +621,8 @@ class LifecycleTest {
         val cleanup = failure.snapshot.cleanupFailures
         assertEquals(2L, cleanup.count)
         assertEquals("local", cleanup.first?.message)
-        assertEquals("export/fetch/worker-1", cleanup.fatal?.path)
-        assertTrue(failure.snapshot.format().contains("export/fetch/worker-1  java.lang.InternalError: fatal"))
+        assertEquals("dag:export/stage:fetch/worker:1", cleanup.fatal?.path)
+        assertTrue(failure.snapshot.format().contains("dag:export/stage:fetch/worker:1  java.lang.InternalError: fatal"))
     }
 
     @Test
@@ -676,7 +676,7 @@ class LifecycleTest {
         val cleanup = run.snapshot().cleanupFailures
         assertEquals(3L, cleanup.count)
         assertEquals(setOf("release 1", "release 3", "release 5"), cleanup.entries.map { it.message }.toSet())
-        assertTrue(cleanup.entries.all { it.path.startsWith("export/batch/worker-") })
+        assertTrue(cleanup.entries.all { it.path.startsWith("dag:export/stage:batch/worker:") })
     }
 
     @Test

@@ -80,6 +80,7 @@ private const val MESSAGE_LIMIT = 1024
 // A custom message getter can itself throw. Diagnostics must not interrupt cleanup.
 private fun Throwable.safeMessage(): String? = runCatching { message }.getOrNull()
 
+/** [path] identifies the resource owner, for example `dag:export/stage:fetch/worker:1`. */
 public data class CleanupFailure(
     val path: String,
     val exceptionType: String,
@@ -262,7 +263,12 @@ internal fun AtomicReference<Instant?>.advanceTo(time: Instant) {
     updateAndGet { previous -> if (previous == null || time > previous) time else previous }
 }
 
-internal class Node(val name: String, private val workers: Int = 0, val path: String = name) {
+internal class Node(
+    val name: String,
+    private val workers: Int = 0,
+    val path: String = name,
+    val cleanupPath: String = "dag:$name",
+) {
     init {
         require(name.isNotBlank() && '/' !in name) { "Invalid node name: $name" }
     }
@@ -276,14 +282,15 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
     val received = AtomicLong()
     val emitted = AtomicLong()
     val lastProgressAt = AtomicReference<Instant?>()
-    private val invocations = List(workers) { Worker(path, it + 1) }
+    private val invocations = List(workers) { Worker(path, cleanupPath, it + 1) }
     @Volatile private var status = Status.PENDING
     @Volatile private var startedAt: Instant? = null
     @Volatile private var finishedAt: Instant? = null
 
     fun add(name: String, workers: Int): Node {
         require(children.none { it.name == name }) { "Duplicate node: $path/$name" }
-        return Node(name, workers, "$path/$name").also { children.add(it) }
+        val kind = if (workers == 0) "dag" else "stage"
+        return Node(name, workers, "$path/$name", "$cleanupPath/$kind:$name").also { children.add(it) }
     }
 
     // A queue wired outside its declaring DAG must outlive that DAG's workers.
@@ -344,7 +351,7 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
                 }
             }
         } finally {
-            dag.cleanup(path, report)
+            dag.cleanup(cleanupPath, report)
         }
     }
 
@@ -360,7 +367,7 @@ internal class Node(val name: String, private val workers: Int = 0, val path: St
                 }.awaitAll()
             }
         } finally {
-            scope.cleanup(path, report)
+            scope.cleanup(cleanupPath, report)
         }
     }
 

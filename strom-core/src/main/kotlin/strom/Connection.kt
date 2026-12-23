@@ -28,6 +28,7 @@ public class AbandonedQueueException(public val queuePath: String, message: Stri
 /** A queue owned by one execution. Only the runtime can close or cancel it. */
 public class Connection<T> internal constructor(
     public val path: String,
+    private val cleanupPath: String,
     public val capacity: Int,
     private val cleanupWorkers: Int,
     private val onUndelivered: (suspend CleanupContext.(T) -> Unit)?,
@@ -59,7 +60,7 @@ public class Connection<T> internal constructor(
     internal fun startCleanup(scope: CoroutineScope) {
         val queue = discarded ?: return
         val release = checkNotNull(onUndelivered)
-        val cleanup = CleanupContext(path, report, deferFatal = true)
+        val cleanup = CleanupContext(cleanupPath, report, deferFatal = true)
         repeat(cleanupWorkers) {
             // Enter the protected drain before a producer can send, even if cancellation races startup.
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -159,7 +160,7 @@ public class Connection<T> internal constructor(
             reservations.forEach { discard(it.next()) }
             reservations.clear()
         } catch (failure: Exception) {
-            report.recordCleanup(path, failure)
+            report.recordCleanup(cleanupPath, failure)
         }
     }
 
