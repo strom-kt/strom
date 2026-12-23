@@ -68,6 +68,44 @@ class LifecycleTest {
     }
 
     @Test
+    fun `local timeouts preserve attached child rollback failures during setup and work`() = runTest {
+        for (duringSetup in listOf(false, true)) {
+            for (rollback in listOf(IllegalStateException("rollback failed"), InternalError("rollback failed"))) {
+                suspend fun timeOut(): Nothing {
+                    val ready = CompletableDeferred<Unit>()
+                    CoroutineScope(currentCoroutineContext()).launch {
+                        try {
+                            ready.complete(Unit)
+                            awaitCancellation()
+                        } finally {
+                            throw rollback
+                        }
+                    }
+                    ready.await()
+                    withTimeout(10) { awaitCancellation() }
+                }
+                val failure = assertFailsWith<DagExecutionException> {
+                    dag("export") {
+                        stage("fetch") {
+                            Stage {
+                                if (duringSetup) timeOut()
+                                work { timeOut() }
+                            }
+                        }
+                    }.run()
+                }
+                val primary = assertIs<StageExecutionException>(failure.cause)
+                assertIs<TimeoutCancellationException>(primary.cause)
+                assertEquals(TimeoutCancellationException::class.java.name, failure.snapshot.firstFailure?.exceptionType)
+                assertEquals(CleanupFailures(), failure.snapshot.cleanupFailures)
+                val secondary = primary.suppressed.single()
+                assertEquals(rollback.javaClass, secondary.javaClass)
+                assertEquals(rollback.message, secondary.message)
+            }
+        }
+    }
+
+    @Test
     fun `timeout of the parent remains ordinary cancellation`() = runTest {
         lateinit var execution: DagExecution
         assertFailsWith<TimeoutCancellationException> {

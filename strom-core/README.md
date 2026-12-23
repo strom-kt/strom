@@ -216,6 +216,29 @@ siblings without waiting for local cleanup. Siblings can clean up concurrently;
 avoid making one sibling's cleanup depend on another's. Release shared resources
 in their common DAG instead.
 
+An attached child runs under the current stage or worker's coroutine job.
+`StageScope` and `WorkerScope` provide lifecycle callbacks, but neither is a
+Kotlin `CoroutineScope`. A bare `launch` can use an outer caller's scope and
+outlive the worker. Use `coroutineScope` inside `work` to keep parallel tasks
+with their worker:
+
+```kotlin
+work {
+    coroutineScope {
+        launch {
+            refreshProducts()
+        }
+        launch {
+            refreshPrices()
+        }
+    }
+}
+```
+
+Both tasks finish before worker cleanup starts. If a child must keep running
+after the `work` body returns, launch it with `CoroutineScope(currentCoroutineContext()).launch`
+so the worker still waits for it before releasing resources.
+
 The tree follows nesting, not channel direction. If two stages share a client,
 close it in their nearest common DAG. Here `resolve` closes its client after
 both stages finish, even if other parts of `export` are still running:
@@ -456,13 +479,17 @@ catch `DagExecutionException` instead and check its `cause`. When a worker runs
 a separate DAG, the outer snapshot shows the outer worker and the underlying
 error. The inner `DagExecutionException` retains its own snapshot in the cause chain.
 
-Kotlin propagates failures and cancels sibling coroutines. Strom records the
-first failure it observes in `snapshot.firstFailure`. This can be an
-exception from initialization or `work`, or a graph violation that Strom detects.
-Exceptions your stage handles internally never reach Strom. When workers fail
-concurrently, the snapshot summarizes just the first failure. Inspect
-`DagExecutionException.cause?.suppressed` for additional failures, or `suppressed`
-on the error itself when the primary failure is a JVM `Error`.
+`snapshot.firstFailure` describes the first stage or worker failure, including
+initialization errors and queue violations. It can differ from the exception
+that triggered cancellation. For example, if a fatal cleanup error cancels a
+sibling and that sibling fails during shutdown, `cleanupFailures.fatal` describes
+the primary error and `firstFailure` describes the sibling's failure.
+
+Inspect `DagExecutionException.cause?.suppressed` for independent failures, or
+`suppressed` on the error itself when the primary failure is a JVM `Error`.
+For example, if a worker times out and an attached child's rollback fails in
+`finally`, the timeout stays primary and the rollback failure is suppressed.
+Exceptions your stage handles internally never reach Strom.
 
 The snapshot includes the original exception type, message and time. Later
 cleanup errors cannot replace that first failure. Successful runs and ordinary

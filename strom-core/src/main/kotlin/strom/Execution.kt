@@ -118,7 +118,15 @@ internal class ExecutionReport {
                 block()
             }
         } catch (cause: Throwable) {
-            reported?.let { throw it }
+            reported?.let { cancellation ->
+                // A child can fail while unwinding a local timeout. Kotlin then throws the
+                // child's failure from coroutineScope instead of the original cancellation.
+                val original = checkNotNull(cancellation.cause)
+                if (cause !is CancellationException && !cause.containsFailure(original) && !original.containsFailure(cause)) {
+                    synchronized(this) { failures.add(cause) }
+                }
+                throw cancellation
+            }
             if (cause is CancellationException && !parent.isActive) throw cause
             throw record(path, worker, cause)
         }
