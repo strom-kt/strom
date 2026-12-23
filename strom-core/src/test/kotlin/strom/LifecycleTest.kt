@@ -315,19 +315,51 @@ class LifecycleTest {
     }
 
     @Test
-    fun `cross subtree queues remain owned by the common DAG until cancellation`() = runTest {
+    fun `parent and sibling stages cannot read or write a nested DAG's channel`() = runTest {
+        for (sibling in listOf(false, true)) {
+            for (read in listOf(false, true)) {
+                val pipeline = dag("export") {
+                    lateinit var items: Connection<Int>
+                    dag("part") {
+                        items = channel("items")
+                        stage("inside") {
+                            if (read) to(items) else from(items)
+                            work {}
+                        }
+                    }
+                    fun DagBuilder.outside() {
+                        stage("outside") {
+                            if (read) from(items) else to(items)
+                            work {}
+                        }
+                    }
+                    if (sibling) dag("partner") { outside() } else outside()
+                }
+                val failure = assertFailsWith<IllegalArgumentException> { pipeline.start(this) }
+                val stage = if (sibling) "export/partner/outside" else "export/outside"
+                assertTrue(failure.message.orEmpty().contains(stage))
+                assertTrue(failure.message.orEmpty().contains("export/part/items"))
+            }
+        }
+    }
+
+    @Test
+    fun `sibling DAGs share a channel owned by their common ancestor until cancellation`() = runTest {
         val events = mutableListOf<String>()
         val run = dag("export") {
-            lateinit var items: Connection<Int>
+            val items = channel<Int>("items") { events.add("discard $it") }
             onCleanup { events.add("root") }
             dag("nested") {
-                items = channel("items") { events.add("discard $it") }
-                stage("read") { Generate(1..1, to(items)) }
+                dag("source") {
+                    stage("read") { Generate(1..1, to(items)) }
+                }
                 onCleanup { events.add("nested") }
             }
-            stage("sink") {
-                from(items)
-                work { onCleanup { events.add("sink") }; awaitCancellation() }
+            dag("destination") {
+                stage("sink") {
+                    from(items)
+                    work { onCleanup { events.add("sink") }; awaitCancellation() }
+                }
             }
         }.start(this)
         testScheduler.runCurrent()

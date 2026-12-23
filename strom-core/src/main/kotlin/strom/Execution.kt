@@ -293,21 +293,6 @@ internal class Node(
         return Node(name, workers, "$path/$name", "$cleanupPath/$kind:$name").also { children.add(it) }
     }
 
-    // A queue wired outside its declaring DAG must outlive that DAG's workers.
-    fun assignChannelOwners() {
-        for (child in children) {
-            if (child.dagScope == null) continue
-            child.assignChannelOwners()
-            val prefix = "${child.path}/"
-            child.localChannels.removeAll { channel ->
-                val shared = channel.producers.any { !it.path.startsWith(prefix) } ||
-                    channel.consumers.any { !it.path.startsWith(prefix) }
-                if (shared) localChannels.add(channel)
-                shared
-            }
-        }
-    }
-
     suspend fun execute(report: ExecutionReport): Unit {
         startedAt = Instant.now()
         status = Status.RUNNING

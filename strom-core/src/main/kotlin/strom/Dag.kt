@@ -18,7 +18,6 @@ public class Dag internal constructor(public val name: String, private val build
         val report = ExecutionReport()
         DagBuilder(root, channels, report).wire(build)
         validate(channels)
-        root.assignChannelOwners()
 
         var started = false
         val notified = if (registry != null) CompletableDeferred<Unit>() else null
@@ -93,6 +92,7 @@ public class DagBuilder internal constructor(
     }
 
     /**
+     * Only stages in this DAG or its descendants can connect to this channel.
      * Full channels suspend senders. For discarded items, up to [cleanupWorkers] callbacks
      * run concurrently before the owning DAG cleans up. [onUndelivered] may suspend.
      * Use [CleanupContext.attempt] for each independent release within a discarded batch.
@@ -159,6 +159,10 @@ public class StageBuilder internal constructor(
     private fun checkPort(channel: Connection<*>) {
         check(node.operation == null) { "Declare ports before running ${node.path}" }
         require(channel in channels) { "Foreign channel: ${channel.path}" }
+        val owner = channel.path.substringBeforeLast('/')
+        require(node.path.startsWith("$owner/")) {
+            "Stage ${node.path} cannot access channel ${channel.path}. Declare it in a common ancestor DAG."
+        }
     }
 }
 

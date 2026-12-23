@@ -314,8 +314,10 @@ Without shared setup, return `work` directly from `stage`.
 
 If you send pooled buffers downstream, keep the pool open until all consumers
 and `onUndelivered` callbacks finish. On cancellation, each DAG discards its
-remaining queued items before running its own cleanup. Declare shared queues
-and close their pools in the DAG that contains all their producers and consumers.
+remaining queued items before running its own cleanup. Only stages in the
+declaring DAG or its descendants can use `from` or `to` with that channel.
+Strom rejects other connections before workers start. To connect sibling DAGs,
+declare the channel in their common ancestor and close its pool there.
 
 Within each scope, `onCleanup` callbacks run in reverse registration order on
 success, failure and cancellation. `onCleanup`, `Batch.onDiscard` and
@@ -456,6 +458,12 @@ stage("batch") {
     Batch(from(buffersChannel), to(batchesChannel), size = 8, onDiscard = pool::release)
 }
 ```
+
+**Avoid holding scarce resources across stages.** Acquiring a resource upstream
+and releasing it downstream introduces an implicit feedback loop that can cause
+deadlocks, even when the pipeline itself is acyclic. In this example, if partial
+batches hold every buffer in the pool, the producer can't borrow another buffer
+and the consumer has no complete batch to release.
 
 Strom calls `onUndelivered` for discarded items, including rejected sends,
 cancelled pending sends that never reached a consumer, and items reserved by
