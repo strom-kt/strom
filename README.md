@@ -118,8 +118,8 @@ Caused by: java.lang.IllegalStateException: Unknown product 2
     ...
 ```
 
-Use `pipeline.start(scope)` if you need to inspect or cancel a running pipeline.
-The handle's `await()` returns the same kind of snapshot or throws the same exception.
+For live snapshots, cancellation and concurrent executions, see the
+[execution guide](strom-core/README.md).
 
 ## 2. Example: DAG with branching, merging and batching
 

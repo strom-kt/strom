@@ -54,8 +54,13 @@ If you're upgrading from an earlier snapshot, rename inline stage bodies from
 `run { … }` to `work { … }`. Kotlin's `run { … }` now executes immediately.
 
 Call `squares.run()` to get the final `ExecutionSnapshot`. To inspect or cancel
-the execution while it runs, use `val run = squares.start(scope)`, then call
-`run.snapshot()` or `run.cancel()`. `run.await()` returns the final snapshot.
+the execution while it runs, use `val run = squares.start(scope)`. Here `scope`
+is the Kotlin `CoroutineScope` that owns the execution. Cancelling the scope
+cancels the execution too.
+
+Call `run.snapshot()` to inspect progress or `run.cancel()` to cancel just this
+execution. `run.await()` returns the same final snapshot or throws the same
+exception as `squares.run()`.
 
 ## Reuse a component across executions
 
