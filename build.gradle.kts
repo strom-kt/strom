@@ -25,7 +25,7 @@ subprojects {
 
     plugins.withId("com.vanniktech.maven.publish") {
         group = "io.github.strom-kt"
-        version = providers.gradleProperty("releaseVersion").getOrElse("0.2.0-SNAPSHOT")
+        version = providers.gradleProperty("releaseVersion").getOrElse("0.3.0-SNAPSHOT")
         extensions.configure<MavenPublishBaseExtension> {
             publishToMavenCentral(automaticRelease = false)
             signAllPublications()
