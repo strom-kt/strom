@@ -21,6 +21,64 @@ import kotlin.test.assertTrue
 
 class OwnershipTest {
     @Test
+    fun `cancellation stops a consumer before the next buffered item`() = runTest {
+        val processed = mutableListOf<Int>()
+        val released = mutableListOf<Int>()
+        val full = CompletableDeferred<Unit>()
+        lateinit var execution: DagExecution
+        execution = dag("export") {
+            val items = channel<Int>("items", capacity = 3) { released.add(it) }
+            stage("produce") {
+                val output = to(items)
+                work {
+                    for (item in 1..3) output.send(item)
+                    full.complete(Unit)
+                }
+            }
+            stage("consume") {
+                val input = from(items)
+                work {
+                    full.await()
+                    for (item in input) {
+                        processed.add(item)
+                        execution.cancel()
+                    }
+                }
+            }
+        }.start(this)
+        assertFailsWith<CancellationException> { execution.await() }
+        assertEquals(listOf(1), processed)
+        assertEquals(listOf(2, 3), released.sorted())
+        assertEquals(1L, execution.snapshot().channel("items").received)
+    }
+
+    @Test
+    fun `a cancelled send releases the item without filling an available slot`() = runTest {
+        val released = mutableListOf<Int>()
+        lateinit var execution: DagExecution
+        execution = dag("export") {
+            val items = channel<Int>("items", capacity = 1) { released.add(it) }
+            stage("produce") {
+                val output = to(items)
+                work {
+                    execution.cancel()
+                    output.send(42)
+                }
+            }
+            stage("consume") {
+                from(items)
+                work { awaitCancellation() }
+            }
+        }.start(this)
+        assertFailsWith<CancellationException> { execution.await() }
+        val snapshot = execution.snapshot()
+        assertNull(snapshot.firstFailure)
+        assertEquals(0L, snapshot.channel("items").sent)
+        assertEquals(0L, snapshot.channel("items").outstanding)
+        assertEquals(listOf(42), released)
+    }
+
+    @Test
     fun `cleanup distinguishes a channel and stage with the same name without changing lookups`() = runTest {
         val run = dag("export") {
             dag("catalog") {

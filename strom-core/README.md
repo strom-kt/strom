@@ -3,20 +3,6 @@
 This guide covers [Strom](../README.md) stages, channel ownership and execution
 snapshots. For aggregated metrics, see [strom-micrometer](../strom-micrometer/README.md).
 
-**Migrating from [0.1.0](https://github.com/strom-kt/strom/blob/v0.1.0/strom-core/README.md) to 0.2.0:**
-Recompile all consumers. The stage API and `Batch` constructor changed, even for
-callers whose source still compiles. Inline `stage` blocks that return `work` stay the same.
-
-- Check **every** `Stage { … }`. Move the old worker body into `work`. Calls like
-  `awaitCancellation()` and `error()` still compile directly inside `Stage` because
-  they return `Nothing`, but now run once during initialization, before any worker starts.
-- Classes implementing `Stage` now override `StageScope.initialize()` instead of `run()`.
-- `channel` now runs `onUndelivered` asynchronously with a `CleanupContext` receiver.
-  Replace a third positional callback or a bound reference like `pool::release`
-  with a trailing lambda: `channel<Buffer>("buffers") { pool.release(it) }`.
-  Wait for the owning DAG to finish before assuming releases are complete.
-- Use `CleanupFailure.path` instead of `channelPath`. Cleanup can now fail in a DAG, stage or worker too.
-
 ## Define a pipeline
 
 ```kotlin
@@ -477,8 +463,14 @@ A worker failure stops the execution, including nested DAGs. If a timeout escape
 stage initialization or `work` while the enclosing job is active, Strom signals
 cancellation to siblings before waiting for attached children to finish cleanup.
 It reports `FAILED` with the stage path and original exception. Cancelling the run or its parent instead
-reports `CANCELLED`. Send recoverable errors as ordinary data. Cancellation
-does not guarantee a final drain.
+reports `CANCELLED`. Send recoverable errors as ordinary data.
+
+Strom checks the calling coroutine for cancellation at the start of each
+`send()` and `hasNext()` (including each iteration of a `for` loop), even when
+the channel has room or an item is ready. Cancellation can still race with a
+transfer already in progress. It doesn't interrupt a blocking call or roll back
+a write. For long CPU-bound loops within one item, call
+`currentCoroutineContext().ensureActive()` periodically.
 
 Strom tracks delivery up to the point where a stage takes an item. The stage
 owns processing after that. For required parallel work, use `async` and

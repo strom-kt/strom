@@ -1,5 +1,6 @@
 package strom
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -7,6 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ChannelIterator
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -98,9 +100,17 @@ public class Connection<T> internal constructor(
     }
 
     internal fun output(node: Node) = Output<T> { value ->
-        val worker = requireWorker(currentCoroutineContext()[Worker], node)
+        val context = currentCoroutineContext()
+        val worker = requireWorker(context[Worker], node)
         // Register before checking consumers so a racing last exit cannot miss a blocked send.
         outstanding.incrementAndGet()
+        try {
+            context.ensureActive()
+        } catch (cancelled: CancellationException) {
+            // The native channel hasn't taken ownership yet, so its discard hook won't run.
+            discard(value)
+            throw cancelled
+        }
         if (finishedConsumers.get() == consumers.size) {
             discard(value)
             throw AbandonedQueueException(path, "Send to $path after all consumers returned")
@@ -128,7 +138,9 @@ public class Connection<T> internal constructor(
             private var owner: Worker? = null
 
             override suspend fun hasNext(): Boolean {
-                val worker = requireWorker(currentCoroutineContext()[Worker], node)
+                val context = currentCoroutineContext()
+                val worker = requireWorker(context[Worker], node)
+                context.ensureActive()
                 if (iterator in reservations) return true
                 val pending = worker.begin(Operation.RECEIVE, path)
                 pendingReceives.incrementAndGet()
