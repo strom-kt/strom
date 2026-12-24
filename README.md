@@ -32,15 +32,11 @@ without a separate execution engine or monitoring backend.
 
 ## Installation
 
-This branch documents **0.2.0-SNAPSHOT**. For the published version, see the
-[0.1.0 examples](https://github.com/strom-kt/strom/tree/v0.1.0#readme). The reusable
-stage syntax in example 3 changes in 0.2.0.
-
-Strom requires Java 17 or later. To install the stable release from Maven Central, add this to `build.gradle.kts`:
+Strom requires Java 17 or later. To install it from Maven Central, add this to `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-core:0.1.0")
+    implementation("io.github.strom-kt:strom-core:0.2.0")
 }
 ```
 
@@ -48,7 +44,7 @@ For Micrometer metrics, use `strom-micrometer` instead. It includes `strom-core`
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-micrometer:0.1.0")
+    implementation("io.github.strom-kt:strom-micrometer:0.2.0")
 }
 ```
 
