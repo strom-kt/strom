@@ -122,6 +122,9 @@ public class DagBuilder internal constructor(
         require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
         require(cleanupWorkers > 0) { "Channel $name needs at least one cleanup worker" }
         val path = parent.path + "/" + name
+        require(cleanupWorkers == 1 || onUndelivered != null) {
+            "Channel $path requires an onUndelivered callback for cleanupWorkers > 1"
+        }
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
         val cleanupPath = "${parent.cleanupPath}/channel:$name"
         return Connection(path, cleanupPath, capacity, cleanupWorkers, onUndelivered, report).also {
@@ -143,7 +146,7 @@ public class DagBuilder internal constructor(
         checkWiring()
         require(workers > 0) { "Stage $name needs at least one worker" }
         val node = parent.add(name, workers, dispatcher)
-        node.operation = StageBuilder(node, channels).factory()
+        node.operation = StageBuilder(node, channels).wire(factory)
     }
 
     /** A nested DAG can override its parent's dispatcher while sharing its failure boundary. */
@@ -158,20 +161,24 @@ public class StageBuilder internal constructor(
     private val node: Node,
     private val channels: List<Connection<*>>,
 ) {
+    private val definition = WorkDefinition<Stage>(node.path)
+
+    internal fun wire(factory: StageBuilder.() -> Stage): Stage = definition.verify(factory())
+
     /** Returns a stage whose block runs once per worker after graph validation. */
-    public fun work(block: suspend WorkerScope.() -> Unit): Stage = Stage { work(block) }
+    public fun work(block: suspend WorkerScope.() -> Unit): Stage = definition.define(Stage { work(block) })
 
     public fun <T> from(channel: Connection<T>): Input<T> {
         checkPort(channel)
+        require(node.inputs.add(channel)) { "Stage ${node.path} already declares an input from ${channel.path}" }
         channel.consumers.add(node)
-        node.inputs.add(channel)
         return channel.input(node)
     }
 
     public fun <T> to(channel: Connection<T>): Output<T> {
         checkPort(channel)
+        require(node.outputs.add(channel)) { "Stage ${node.path} already declares an output to ${channel.path}" }
         channel.producers.add(node)
-        node.outputs.add(channel)
         return channel.output(node)
     }
 
@@ -191,12 +198,21 @@ private fun validate(channels: List<Connection<*>>) {
         require(channel.consumers.isNotEmpty()) { "No consumer for ${channel.path}" }
     }
 
-    val visiting = mutableSetOf<Node>()
+    // Each stage on the current path maps to the channel we followed out of it.
+    val visiting = linkedMapOf<Node, Connection<*>>()
     val visited = mutableSetOf<Node>()
     fun visit(node: Node) {
         if (node in visited) return
-        require(visiting.add(node)) { "Cycle at ${node.path}" }
-        node.outputs.forEach { it.consumers.forEach(::visit) }
+        require(node !in visiting) {
+            val cycle = visiting.entries.dropWhile { it.key != node }
+            cycle.joinToString(" → ", prefix = "Cycle detected: ", postfix = " → stage:${node.path}") { (stage, channel) ->
+                "stage:${stage.path} → channel:${channel.path}"
+            }
+        }
+        for (channel in node.outputs) {
+            visiting[node] = channel
+            channel.consumers.forEach(::visit)
+        }
         visiting.remove(node)
         visited.add(node)
     }

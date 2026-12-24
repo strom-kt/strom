@@ -357,10 +357,10 @@ internal class Node(
     }
 
     private suspend fun executeStage(stage: Stage, report: ExecutionReport) {
-        val scope = StageScope()
+        val scope = StageScope(path)
         try {
             report.runScope(path, null) {
-                val work = with(stage) { scope.initialize() }
+                val work = scope.initialize(stage)
                 invocations.map { worker ->
                     async(worker + CoroutineName("${report.id}/${worker.path}")) {
                         worker.execute(work, report)

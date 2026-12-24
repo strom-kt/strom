@@ -52,10 +52,8 @@ through inline `work { … }` or a class like `Square`. After graph validation,
 Strom initializes the stage once, then each worker runs `work`. Keep worker-local state inside
 the worker body and synchronize access to shared mutable state. Output order can change.
 
-Only the returned value runs. Make the reusable stage the last expression in
-`stage`, as with `Square` above. Calling its factory inside `work` creates a stage
-and discards it. Likewise, return one `work` block from `Stage`; earlier `work`
-blocks do not register additional workers.
+Make the reusable stage the last expression in `stage`, as with `Square` above.
+Calling its factory inside `work` creates a stage and discards it.
 
 `channel<Int>("numbers")` declares a `Connection<Int>` backed by a fresh queue
 for each execution. A stage accesses the queue through a port: `from(numbersChannel)`
@@ -68,6 +66,24 @@ receive only in `work`.** Helpers and child coroutines running under that worker
 can use its ports. Strom checks port access at runtime and rejects sends and
 receives during initialization, cleanup or another stage's work. Keep each
 iterator local to the worker that reads it.
+
+## What does Strom check before execution?
+
+Each `run()` or `start(scope)` checks the wiring before any stage initializes:
+
+- Every channel needs at least one producer and one consumer. Several stages can
+  share a channel, but each stage can declare `from` or `to` only once per
+  direction for that channel. Reuse the port if you need it in multiple places.
+- Setting `cleanupWorkers` above one requires an `onUndelivered` callback.
+- A stage factory can return a reusable `Stage` or the result of one inline
+  `work` call. Strom rejects a second `work` call or a discarded `work` result.
+  Conditional branches are fine: only the branch that runs counts.
+- A cycle error lists the stages and channels in the loop, for example
+  `Cycle detected: stage:export/fetch → channel:export/retry → stage:export/fetch`.
+
+Inside `Stage { … }`, Strom checks the same `work` rule during initialization,
+before that stage's workers start. If the check fails, registered cleanup still
+runs. To run one body in parallel, set `workers` on `stage`.
 
 ## How does Strom handle coroutine scopes?
 

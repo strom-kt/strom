@@ -11,9 +11,30 @@ public fun interface Stage {
 /** The body shared by a stage's workers. Create it with [StageScope.work]. */
 public class Work internal constructor(internal val block: suspend WorkerScope.() -> Unit)
 
+// The DSL returns a Stage during wiring and a Work during initialization.
+internal class WorkDefinition<T : Any>(private val path: String) {
+    private var defined: T? = null
+
+    @Synchronized
+    fun define(value: T): T {
+        require(defined == null) { "Stage $path defines work more than once. Use workers for parallelism." }
+        defined = value
+        return value
+    }
+
+    fun verify(result: T): T {
+        require(defined == null || result === defined) { "Stage $path must return the result of work { ... }" }
+        return result
+    }
+}
+
 /** Resources registered here outlive all workers of this stage. */
-public class StageScope internal constructor() : CleanupScope() {
-    public fun work(block: suspend WorkerScope.() -> Unit): Work = Work(block)
+public class StageScope internal constructor(path: String) : CleanupScope() {
+    private val definition = WorkDefinition<Work>(path)
+
+    internal suspend fun initialize(stage: Stage): Work = definition.verify(with(stage) { initialize() })
+
+    public fun work(block: suspend WorkerScope.() -> Unit): Work = definition.define(Work(block))
 }
 
 /** Each worker has its own cleanup stack. */
