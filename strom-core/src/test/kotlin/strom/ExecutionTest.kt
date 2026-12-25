@@ -557,6 +557,66 @@ class ExecutionTest {
     }
 
     @Test
+    fun `caught nested DAG failure prevents partial execution but not a fresh run`() = runTest {
+        val missing = IllegalStateException("missing configuration")
+        var configured = false
+        val events = mutableListOf<String>()
+        val pipeline = dag("export") {
+            try {
+                dag("optional") {
+                    stage("upload") {
+                        Stage {
+                            events.add("initialize")
+                            work { events.add("upload") }
+                        }
+                    }
+                    if (!configured) throw missing
+                }
+            } catch (e: IllegalStateException) {
+                assertTrue(e === missing)
+            }
+        }
+        val failure = assertFailsWith<IllegalStateException> { pipeline.run() }
+        // Coroutine stack-trace recovery can copy the exception crossing run()'s scope.
+        assertTrue(generateSequence(failure.cause) { it.cause }.last() === missing)
+        assertTrue("export/optional" in failure.message.orEmpty())
+        assertTrue(events.isEmpty())
+        configured = true
+        pipeline.run()
+        assertEquals(listOf("initialize", "upload"), events)
+    }
+
+    @Test
+    fun `first caught stage failure takes precedence over later declarations and dangling ports`() = runTest {
+        val missing = IllegalArgumentException("missing configuration")
+        val pipeline = dag("export") {
+            dag("nested") {
+                val items = channel<Int>("items")
+                assertFailsWith<IllegalArgumentException> {
+                    stage("read") {
+                        to(items)
+                        throw missing
+                    }
+                }
+            }
+            assertFailsWith<IllegalArgumentException> { channel<Int>("invalid", capacity = -1) }
+        }
+        val failure = assertFailsWith<IllegalStateException> { pipeline.start(this) }
+        assertTrue(failure.cause === missing)
+        assertTrue("export/nested/read" in failure.message.orEmpty())
+    }
+
+    @Test
+    fun `caught channel declaration failure invalidates even an otherwise valid graph`() = runTest {
+        val pipeline = dag("export") {
+            assertFailsWith<IllegalArgumentException> { channel<Int>("files", capacity = -1) }
+        }
+        val failure = assertFailsWith<IllegalStateException> { pipeline.start(this) }
+        assertTrue("export/files" in failure.message.orEmpty())
+        assertIs<IllegalArgumentException>(failure.cause)
+    }
+
+    @Test
     fun `invalid wiring fails before workers start`() = runTest {
         val invalid = dag("export") { channel<Int>("bad/name") }
         val failure = assertFailsWith<IllegalArgumentException> { invalid.start(this) }

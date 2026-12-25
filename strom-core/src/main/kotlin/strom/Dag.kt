@@ -25,7 +25,9 @@ public class Dag internal constructor(
         val root = Node(name, dispatcher)
         val channels = mutableListOf<Connection<*>>()
         val report = ExecutionReport()
-        DagBuilder(root, channels, report).wire(build)
+        val wiring = WiringState()
+        DagBuilder(root, channels, report, wiring).wire(build)
+        wiring.failure?.let { throw it }
         validate(channels)
 
         var started = false
@@ -79,12 +81,30 @@ public class Dag internal constructor(
 @DslMarker
 public annotation class StromDsl
 
+// Nested builders share this state for one start. Catching an exception cannot undo registration.
+internal class WiringState {
+    var failure: IllegalStateException? = null
+        private set
+
+    fun <T> declare(kind: String, parent: Node, name: String, block: () -> T): T {
+        try {
+            return block()
+        } catch (cause: Throwable) {
+            if (failure == null) {
+                failure = IllegalStateException("Cannot execute graph: failed to declare $kind ${parent.path}/$name", cause)
+            }
+            throw cause
+        }
+    }
+}
+
 /** Wire a DAG per execution. Registered cleanup runs after its children and local queues finish. */
 @StromDsl
 public class DagBuilder internal constructor(
     private val parent: Node,
     private val channels: MutableList<Connection<*>>,
     private val report: ExecutionReport,
+    private val state: WiringState,
 ) : CleanupScope() {
     private var wiring = false
 
@@ -114,7 +134,7 @@ public class DagBuilder internal constructor(
         capacity: Int = 64,
         cleanupWorkers: Int = 1,
         onUndelivered: (suspend CleanupContext.(T) -> Unit)? = null,
-    ): Connection<T> {
+    ): Connection<T> = state.declare("channel", parent, name) {
         checkWiring()
         require(name.isNotBlank() && '/' !in name) {
             "Invalid channel name '$name' in ${parent.path}: expected a nonblank name without '/'"
@@ -127,7 +147,7 @@ public class DagBuilder internal constructor(
         }
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
         val cleanupPath = "${parent.cleanupPath}/channel:$name"
-        return Connection(path, cleanupPath, capacity, cleanupWorkers, onUndelivered, report).also {
+        Connection(path, cleanupPath, capacity, cleanupWorkers, onUndelivered, report).also {
             channels.add(it)
             parent.localChannels.add(it)
         }
@@ -142,7 +162,7 @@ public class DagBuilder internal constructor(
         workers: Int = 1,
         dispatcher: CoroutineDispatcher? = null,
         factory: StageBuilder.() -> Stage,
-    ) {
+    ): Unit = state.declare("stage", parent, name) {
         checkWiring()
         require(workers > 0) { "Stage $name needs at least one worker" }
         val node = parent.add(name, workers, dispatcher)
@@ -150,10 +170,11 @@ public class DagBuilder internal constructor(
     }
 
     /** A nested DAG can override its parent's dispatcher while sharing its failure boundary. */
-    public fun dag(name: String, dispatcher: CoroutineDispatcher? = null, build: DagBuilder.() -> Unit) {
-        checkWiring()
-        DagBuilder(parent.add(name, 0, dispatcher), channels, report).wire(build)
-    }
+    public fun dag(name: String, dispatcher: CoroutineDispatcher? = null, build: DagBuilder.() -> Unit): Unit =
+        state.declare("DAG", parent, name) {
+            checkWiring()
+            DagBuilder(parent.add(name, 0, dispatcher), channels, report, state).wire(build)
+        }
 }
 
 @StromDsl

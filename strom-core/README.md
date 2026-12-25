@@ -69,6 +69,16 @@ iterator local to the worker that reads it.
 
 ## What does Strom check before execution?
 
+If a `stage`, `channel` or nested `dag` declaration throws, no stage initializes
+and no worker starts. Uncaught exceptions propagate unchanged. If you catch the
+exception and finish wiring, Strom throws `IllegalStateException` with the first
+failed declaration's path and original cause. The next run builds a fresh graph.
+
+For optional stages, resolve the configuration before declaring the stage and
+skip the declaration if needed. You can also recover from a configuration error
+inside a factory as long as the declaration completes successfully. Strom cannot
+undo side effects of your wiring code.
+
 Each `run()` or `start(scope)` checks the wiring before any stage initializes:
 
 - Every channel needs at least one producer and one consumer. Several stages can

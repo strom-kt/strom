@@ -22,6 +22,7 @@ without a separate execution engine or monitoring backend.
 
 ## Execution guarantees
 
+- Strom never runs a partially built graph. If a stage, channel or nested DAG declaration throws, catching the exception outside that declaration cannot make the graph runnable.
 - Before any stage starts, Strom [checks the wiring](strom-core/README.md#what-does-strom-check-before-execution) and reports cycles by stage and channel. Even an acyclic graph can [deadlock when reading multiple inputs](strom-core/README.md#how-do-i-merge-inputs-safely).
 - Each execution creates fresh channels. After validation, each stage initializes once before its workers start. [Cleanup runs from workers up through stages and DAGs](strom-core/README.md#dag-stage-and-worker-cleanup).
 - Workers compete for items. Each delivered item goes to one consumer, even when several stages read from the same channel.
