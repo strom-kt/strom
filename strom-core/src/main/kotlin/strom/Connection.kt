@@ -27,21 +27,53 @@ public fun interface Output<in T> {
 
 public class AbandonedQueueException(public val queuePath: String, message: String) : IllegalStateException(message)
 
-/** A queue owned by one execution. Only the runtime can close or cancel it. */
+/** A channel declaration. Each execution gets its own bounded queue. */
 public class Connection<T> internal constructor(
     public val path: String,
-    private val cleanupPath: String,
+    internal val cleanupPath: String,
     public val capacity: Int,
-    private val cleanupWorkers: Int,
-    private val onUndelivered: (suspend CleanupContext.(T) -> Unit)?,
-    private val report: ExecutionReport,
+    internal val cleanupWorkers: Int,
+    internal val onUndelivered: (suspend CleanupContext.(T) -> Unit)?,
+    internal val index: Int,
 ) {
-    internal val producers = mutableSetOf<Node>()
-    internal val consumers = mutableSetOf<Node>()
+    internal val producers = mutableSetOf<NodePlan>()
+    internal val consumers = mutableSetOf<NodePlan>()
+
+    private suspend fun requireWorker(node: NodePlan): Worker {
+        val worker = currentCoroutineContext()[Worker]
+        check(worker != null && worker.canUsePortsOf(node)) {
+            "Channel $path can only be used inside work { ... } of stage ${node.path}"
+        }
+        return worker
+    }
+
+    internal fun output(node: NodePlan) = Output<T> { value ->
+        val worker = requireWorker(node)
+        worker.stage.queue(this).send(worker, value)
+    }
+
+    internal fun input(node: NodePlan) = Input<T> {
+        // iterator() is synchronous. Bind to the active execution on the first hasNext().
+        object : ChannelIterator<T> {
+            private var cursor: Queue<T>.Cursor? = null
+
+            override suspend fun hasNext(): Boolean {
+                val worker = requireWorker(node)
+                val current = cursor ?: worker.stage.queue(this@Connection).Cursor().also { cursor = it }
+                return current.hasNext(worker)
+            }
+
+            override fun next(): T = checkNotNull(cursor) { "Call hasNext() before next() on $path" }.next()
+        }
+    }
+}
+
+internal class Queue<T>(private val connection: Connection<T>, private val report: ExecutionReport) {
+    private val path = connection.path
     private val outstanding = AtomicLong()
     private val pendingCleanup = AtomicLong()
-    private val discarded = onUndelivered?.let { Channel<T>(Channel.UNLIMITED) }
-    private val channel = Channel<T>(capacity, onUndeliveredElement = ::discard)
+    private val discarded = connection.onUndelivered?.let { Channel<T>(Channel.UNLIMITED) }
+    private val channel = Channel<T>(connection.capacity, onUndeliveredElement = ::discard)
     // hasNext() removes an item from Kotlin's channel before next() hands it to the stage.
     private val reservations = ConcurrentHashMap.newKeySet<ChannelIterator<T>>()
     private val finishedProducers = AtomicInteger()
@@ -66,11 +98,11 @@ public class Connection<T> internal constructor(
         }
     }
 
-    internal fun startCleanup(scope: CoroutineScope) {
+    internal fun startCleanup(scope: CoroutineScope, dag: DagScope) {
         val queue = discarded ?: return
-        val release = checkNotNull(onUndelivered)
-        val cleanup = CleanupContext(cleanupPath, report, deferFatal = true)
-        repeat(cleanupWorkers) {
+        val release = checkNotNull(connection.onUndelivered)
+        val cleanup = CleanupContext(connection.cleanupPath, report, dag, deferFatal = true)
+        repeat(connection.cleanupWorkers) {
             // Enter the protected drain before a producer can send, even if cancellation races startup.
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) {
@@ -92,26 +124,18 @@ public class Connection<T> internal constructor(
         discarded?.close()
     }
 
-    private fun requireWorker(worker: Worker?, node: Node): Worker {
-        check(worker != null && worker.canUsePortsOf(node)) {
-            "Channel $path can only be used inside work { ... } of stage ${node.path}"
-        }
-        return worker
-    }
-
-    internal fun output(node: Node) = Output<T> { value ->
-        val context = currentCoroutineContext()
-        val worker = requireWorker(context[Worker], node)
+    suspend fun send(worker: Worker, value: T) {
+        val node = worker.stage
         // Register before checking consumers so a racing last exit cannot miss a blocked send.
         outstanding.incrementAndGet()
         try {
-            context.ensureActive()
+            currentCoroutineContext().ensureActive()
         } catch (cancelled: CancellationException) {
             // The native channel hasn't taken ownership yet, so its discard hook won't run.
             discard(value)
             throw cancelled
         }
-        if (finishedConsumers.get() == consumers.size) {
+        if (finishedConsumers.get() == connection.consumers.size) {
             discard(value)
             throw AbandonedQueueException(path, "Send to $path after all consumers returned")
         }
@@ -131,56 +155,53 @@ public class Connection<T> internal constructor(
         }
     }
 
-    internal fun input(node: Node) = Input<T> {
-        val iterator = channel.iterator()
-        object : ChannelIterator<T> {
-            // next() is not suspending, so remember who reserved the item in hasNext().
-            private var owner: Worker? = null
+    inner class Cursor {
+        private val iterator = channel.iterator()
+        private var owner: Worker? = null
 
-            override suspend fun hasNext(): Boolean {
-                val context = currentCoroutineContext()
-                val worker = requireWorker(context[Worker], node)
-                context.ensureActive()
-                if (iterator in reservations) return true
-                val pending = worker.begin(Operation.RECEIVE, path)
-                pendingReceives.incrementAndGet()
-                try {
-                    if (!iterator.hasNext()) return false
-                    owner = worker
-                    reservations.add(iterator)
-                    return true
-                } finally {
-                    worker.end(pending)
-                    pendingReceives.decrementAndGet()
-                }
+        suspend fun hasNext(worker: Worker): Boolean {
+            check(worker.stage.queue(connection) === this@Queue) { "Iterator for $path belongs to another execution" }
+            currentCoroutineContext().ensureActive()
+            if (iterator in reservations) return true
+            val pending = worker.begin(Operation.RECEIVE, path)
+            pendingReceives.incrementAndGet()
+            try {
+                if (!iterator.hasNext()) return false
+                owner = worker
+                reservations.add(iterator)
+                return true
+            } finally {
+                worker.end(pending)
+                pendingReceives.decrementAndGet()
             }
+        }
 
-            override fun next(): T {
-                val worker = checkNotNull(owner) { "Call hasNext() before next() on $path" }
-                requireWorker(worker, node)
-                val value = iterator.next()
-                reservations.remove(iterator)
-                outstanding.decrementAndGet()
-                received.incrementAndGet()
-                node.received.incrementAndGet()
-                val now = Instant.now()
-                lastReceivedAt.advanceTo(now)
-                node.lastProgressAt.advanceTo(now)
-                worker.received(now)
-                owner = null
-                return value
-            }
+        fun next(): T {
+            val worker = checkNotNull(owner) { "Call hasNext() before next() on $path" }
+            val node = worker.stage
+            check(worker.canUsePortsOf(node.plan)) { "Cannot receive from $path outside work { ... }" }
+            val value = iterator.next()
+            reservations.remove(iterator)
+            outstanding.decrementAndGet()
+            received.incrementAndGet()
+            node.received.incrementAndGet()
+            val now = Instant.now()
+            lastReceivedAt.advanceTo(now)
+            node.lastProgressAt.advanceTo(now)
+            worker.received(now)
+            owner = null
+            return value
         }
     }
 
     internal fun consumerFinished() {
-        if (finishedConsumers.incrementAndGet() == consumers.size && outstanding.get() != 0L) {
+        if (finishedConsumers.incrementAndGet() == connection.consumers.size && outstanding.get() != 0L) {
             throw AbandonedQueueException(path, "All consumers of $path returned with unread items")
         }
     }
 
     internal fun producerFinished() {
-        if (finishedProducers.incrementAndGet() == producers.size) {
+        if (finishedProducers.incrementAndGet() == connection.producers.size) {
             channel.close()
             status = ChannelStatus.DRAINING
         }
@@ -194,7 +215,7 @@ public class Connection<T> internal constructor(
             reservations.forEach { discard(it.next()) }
             reservations.clear()
         } catch (failure: Exception) {
-            report.recordCleanup(cleanupPath, failure)
+            report.recordCleanup(connection.cleanupPath, failure)
         }
     }
 
@@ -202,7 +223,7 @@ public class Connection<T> internal constructor(
         val state = status
         val remaining = outstanding.get()
         return ChannelSnapshot(
-            path, capacity, producers.map { it.path }, consumers.map { it.path },
+            path, connection.capacity, connection.producers.map { it.path }, connection.consumers.map { it.path },
             sent.get(), received.get(), pendingSends.get(), pendingReceives.get(),
             if (state == ChannelStatus.DRAINING && remaining == 0L) ChannelStatus.CLOSED else state,
             remaining, lastSentAt.get(), lastReceivedAt.get(), pendingCleanup.get(),

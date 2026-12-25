@@ -20,11 +20,16 @@ Strom runs the graph in your Kotlin coroutine scope. You can [choose a dispatche
 for a whole DAG or a single stage. Execution snapshots help you find bottlenecks
 without a separate execution engine or monitoring backend.
 
+This README describes the development API. One-time wiring, `Dag.format()` and
+`resource` are not part of the [0.2.0 release](#installation).
+
 ## Execution guarantees
 
+- `dag()` wires and [validates the graph](strom-core/README.md#what-does-strom-check-before-execution) synchronously, once. `pipeline.format()` shows the topology without starting a run.
 - Strom never runs a partially built graph. If a stage, channel or nested DAG declaration throws, catching the exception outside that declaration cannot make the graph runnable.
-- Before any stage starts, Strom [checks the wiring](strom-core/README.md#what-does-strom-check-before-execution) and reports cycles by stage and channel. Even an acyclic graph can [deadlock when reading multiple inputs](strom-core/README.md#how-do-i-merge-inputs-safely).
-- Each execution creates fresh channels. After validation, each stage initializes once before its workers start. [Cleanup runs from workers up through stages and DAGs](strom-core/README.md#dag-stage-and-worker-cleanup).
+- Strom reports cycles by stage and channel. Even an acyclic graph can [deadlock when reading multiple inputs](strom-core/README.md#how-do-i-merge-inputs-safely).
+- Each execution reuses the immutable topology with fresh queues and initializes each stage once before its workers start. [Where you create mutable state](strom-core/README.md#where-should-mutable-state-live) determines which workers and runs share it.
+- Declare a [per-run resource](strom-core/README.md#dag-stage-and-worker-cleanup) in `dag` or `stage`. Cleanup runs from workers up through stages and DAGs.
 - Workers compete for items. Each delivered item goes to one consumer, even when several stages read from the same channel.
 - A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
 - An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.
@@ -218,8 +223,7 @@ fetch workers finish, then `Batch` flushes the remainder.
 ## 3. Example: Reusable stage with Spring Boot
 
 Move the fetch loop into a bean. Inject a `ProductClient` whose `fetch` method
-accepts a list of IDs and returns product names. Pass the channels separately
-for each execution.
+accepts a list of IDs and returns product names. Pass the ports when wiring the stage.
 
 ```kotlin
 import org.springframework.stereotype.Component
@@ -255,8 +259,9 @@ stage("fetch", workers = 2) {
 }
 ```
 
-You can name the method anything you like. `downloadProductNames` returns a fresh
-`Stage` during wiring. Each worker runs the `work` block. The singleton client must support concurrent calls across runs.
+Strom calls `downloadProductNames` once during wiring. Each execution initializes
+the returned `Stage` and runs `work` once per worker. The singleton client must
+support concurrent calls across runs.
 Without Spring, construct `ProductFetcher(client)` directly.
 
 ## 4. Example: Monitoring concurrent runs with strom-micrometer

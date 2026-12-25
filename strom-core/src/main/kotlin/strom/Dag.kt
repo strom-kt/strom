@@ -8,27 +8,49 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-/** Execution inherits the caller's dispatcher unless [dispatcher] is set. Wiring stays synchronous. */
+/** Declare and validate the topology once. Execution inherits the caller's dispatcher unless overridden. */
 public fun dag(
     name: String,
     dispatcher: CoroutineDispatcher? = null,
     build: DagBuilder.() -> Unit,
-): Dag = Dag(name, dispatcher, build)
+): Dag {
+    val root = NodePlan(name, dispatcher)
+    val state = WiringState()
+    DagBuilder(root, state).wire(build)
+    state.failure?.let { throw it }
+    validate(state.channels)
+    return Dag(root, state.channels.toList())
+}
 
 public class Dag internal constructor(
-    public val name: String,
-    private val dispatcher: CoroutineDispatcher?,
-    private val build: DagBuilder.() -> Unit,
+    private val plan: NodePlan,
+    private val connections: List<Connection<*>>,
 ) {
-    /** Each start builds a fresh graph. The caller chooses the supervision boundary. */
+    public val name: String get() = plan.name
+
+    /** Show the declared stages and channel routes without initializing resources. */
+    public fun format(): String = buildString {
+        fun appendNode(node: NodePlan, indent: String) {
+            if (node.workers == 0) {
+                appendLine("${indent}dag ${node.name}")
+                node.children.forEach { appendNode(it, "$indent  ") }
+            } else {
+                appendLine("${indent}stage ${node.name} (workers=${node.workers})")
+            }
+        }
+        appendNode(plan, "")
+        for (channel in connections) {
+            val sources = channel.producers.joinToString { it.path }
+            val targets = channel.consumers.joinToString { it.path }
+            appendLine("$sources → ${channel.path} (capacity=${channel.capacity}) → $targets")
+        }
+    }.trimEnd()
+
+    /** Each start creates independent queues, resources and workers. */
     public fun start(scope: CoroutineScope, registry: ExecutionRegistry? = null): DagExecution {
-        val root = Node(name, dispatcher)
-        val channels = mutableListOf<Connection<*>>()
         val report = ExecutionReport()
-        val wiring = WiringState()
-        DagBuilder(root, channels, report, wiring).wire(build)
-        wiring.failure?.let { throw it }
-        validate(channels)
+        val channels = connections.map { Queue(it, report) }
+        val root = Node(plan, channels)
 
         var started = false
         val notified = if (registry != null) CompletableDeferred<Unit>() else null
@@ -81,46 +103,40 @@ public class Dag internal constructor(
 @DslMarker
 public annotation class StromDsl
 
-// Nested builders share this state for one start. Catching an exception cannot undo registration.
+// Nested builders share one declaration. Catching an exception cannot undo registration.
 internal class WiringState {
+    val channels = mutableListOf<Connection<*>>()
     var failure: IllegalStateException? = null
         private set
 
-    fun <T> declare(kind: String, parent: Node, name: String, block: () -> T): T {
+    fun <T> declare(kind: String, parent: NodePlan, name: String, block: () -> T): T {
         try {
             return block()
         } catch (cause: Throwable) {
             if (failure == null) {
-                failure = IllegalStateException("Cannot execute graph: failed to declare $kind ${parent.path}/$name", cause)
+                failure = IllegalStateException("Cannot build graph: failed to declare $kind ${parent.path}/$name", cause)
             }
             throw cause
         }
     }
 }
 
-/** Wire a DAG per execution. Registered cleanup runs after its children and local queues finish. */
+/** Declare topology once. Only resource initializers and stage bodies run on each execution. */
 @StromDsl
 public class DagBuilder internal constructor(
-    private val parent: Node,
-    private val channels: MutableList<Connection<*>>,
-    private val report: ExecutionReport,
+    private val parent: NodePlan,
     private val state: WiringState,
-) : CleanupScope() {
-    private var wiring = false
-
+) {
     internal fun wire(build: DagBuilder.() -> Unit) {
-        parent.dagScope = this
-        wiring = true
         try {
             build()
         } finally {
-            wiring = false
+            parent.finishWiring()
         }
     }
 
-    private fun checkWiring() {
-        check(wiring) { "Wiring has finished for ${parent.path}" }
-    }
+    /** Initialize once per execution, before child DAGs and stages start. */
+    public fun <T> resource(create: suspend CleanupScope.() -> T): Resource<T> = parent.resource(create)
 
     /**
      * Only stages in this DAG or its descendants can connect to this channel.
@@ -135,7 +151,7 @@ public class DagBuilder internal constructor(
         cleanupWorkers: Int = 1,
         onUndelivered: (suspend CleanupContext.(T) -> Unit)? = null,
     ): Connection<T> = state.declare("channel", parent, name) {
-        checkWiring()
+        parent.checkWiring()
         require(name.isNotBlank() && '/' !in name) {
             "Invalid channel name '$name' in ${parent.path}: expected a nonblank name without '/'"
         }
@@ -145,9 +161,10 @@ public class DagBuilder internal constructor(
         require(cleanupWorkers == 1 || onUndelivered != null) {
             "Channel $path requires an onUndelivered callback for cleanupWorkers > 1"
         }
+        val channels = state.channels
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
         val cleanupPath = "${parent.cleanupPath}/channel:$name"
-        Connection(path, cleanupPath, capacity, cleanupWorkers, onUndelivered, report).also {
+        Connection(path, cleanupPath, capacity, cleanupWorkers, onUndelivered, channels.size).also {
             channels.add(it)
             parent.localChannels.add(it)
         }
@@ -163,31 +180,41 @@ public class DagBuilder internal constructor(
         dispatcher: CoroutineDispatcher? = null,
         factory: StageBuilder.() -> Stage,
     ): Unit = state.declare("stage", parent, name) {
-        checkWiring()
+        parent.checkWiring()
         require(workers > 0) { "Stage $name needs at least one worker" }
         val node = parent.add(name, workers, dispatcher)
-        node.operation = StageBuilder(node, channels).wire(factory)
+        try {
+            node.operation = StageBuilder(node, state.channels).wire(factory)
+        } finally {
+            node.finishWiring()
+        }
     }
 
     /** A nested DAG can override its parent's dispatcher while sharing its failure boundary. */
     public fun dag(name: String, dispatcher: CoroutineDispatcher? = null, build: DagBuilder.() -> Unit): Unit =
         state.declare("DAG", parent, name) {
-            checkWiring()
-            DagBuilder(parent.add(name, 0, dispatcher), channels, report, state).wire(build)
+            parent.checkWiring()
+            DagBuilder(parent.add(name, 0, dispatcher), state).wire(build)
         }
 }
 
 @StromDsl
 public class StageBuilder internal constructor(
-    private val node: Node,
+    private val node: NodePlan,
     private val channels: List<Connection<*>>,
 ) {
     private val definition = WorkDefinition<Stage>(node.path)
 
     internal fun wire(factory: StageBuilder.() -> Stage): Stage = definition.verify(factory())
 
+    /** Initialize once per execution, shared by all workers of this stage. */
+    public fun <T> resource(create: suspend CleanupScope.() -> T): Resource<T> = node.resource(create)
+
     /** Returns a stage whose block runs once per worker after graph validation. */
-    public fun work(block: suspend WorkerScope.() -> Unit): Stage = definition.define(Stage { work(block) })
+    public fun work(block: suspend WorkerScope.() -> Unit): Stage {
+        node.checkWiring()
+        return definition.define(Stage { work(block) })
+    }
 
     public fun <T> from(channel: Connection<T>): Input<T> {
         checkPort(channel)
@@ -204,7 +231,7 @@ public class StageBuilder internal constructor(
     }
 
     private fun checkPort(channel: Connection<*>) {
-        check(node.operation == null) { "Declare ports before running ${node.path}" }
+        node.checkWiring()
         require(channel in channels) { "Foreign channel: ${channel.path}" }
         val owner = channel.path.substringBeforeLast('/')
         require(node.path.startsWith("$owner/")) {
@@ -220,9 +247,9 @@ private fun validate(channels: List<Connection<*>>) {
     }
 
     // Each stage on the current path maps to the channel we followed out of it.
-    val visiting = linkedMapOf<Node, Connection<*>>()
-    val visited = mutableSetOf<Node>()
-    fun visit(node: Node) {
+    val visiting = linkedMapOf<NodePlan, Connection<*>>()
+    val visited = mutableSetOf<NodePlan>()
+    fun visit(node: NodePlan) {
         if (node in visited) return
         require(node !in visiting) {
             val cycle = visiting.entries.dropWhile { it.key != node }

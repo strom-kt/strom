@@ -1,7 +1,8 @@
 # Strom core
 
-This guide covers [Strom](../README.md) stages, channel ownership and execution
-snapshots. For aggregated metrics, see [strom-micrometer](../strom-micrometer/README.md).
+This guide describes the [Strom development API](../README.md). One-time wiring,
+`Dag.format()` and `resource` are not in 0.2.0. For aggregated metrics, see
+[strom-micrometer](../strom-micrometer/README.md).
 
 ## Define a pipeline
 
@@ -9,14 +10,15 @@ snapshots. For aggregated metrics, see [strom-micrometer](../strom-micrometer/RE
 import strom.Input
 import strom.Output
 import strom.Stage
-import strom.StageScope
-import strom.Work
 import strom.dag
+import strom.format
 
-class Square(private val numbers: Input<Int>, private val squares: Output<Int>) : Stage {
-    override suspend fun StageScope.initialize(): Work = work {
-        for (n in numbers) {
-            squares.send(n * n)
+class Square {
+    fun calculate(numbers: Input<Int>, squares: Output<Int>) = Stage {
+        work {
+            for (n in numbers) {
+                squares.send(n * n)
+            }
         }
     }
 }
@@ -33,7 +35,7 @@ val squares = dag("squares") {
         }
     }
     stage("square", workers = 4) {
-        Square(numbers = from(numbersChannel), squares = to(resultsChannel))
+        Square().calculate(numbers = from(numbersChannel), squares = to(resultsChannel))
     }
     stage("print") {
         val results = from(resultsChannel)
@@ -44,16 +46,32 @@ val squares = dag("squares") {
         }
     }
 }
+
+suspend fun main() {
+    println(squares.format())
+    println(squares.run().format())
+}
 ```
 
-`stage` registers a named step and returns `Unit`. Each start calls its block
-once to wire ports with `from` and `to`. The block returns a `Stage`, either
-through inline `work { … }` or a class like `Square`. After graph validation,
-Strom initializes the stage once, then each worker runs `work`. Keep worker-local state inside
-the worker body and synchronize access to shared mutable state. Output order can change.
+`dag()` wires and validates the graph synchronously before returning a `Dag`.
+`squares.format()` shows its immutable topology without running it.
 
-Make the reusable stage the last expression in `stage`, as with `Square` above.
-Calling its factory inside `work` creates a stage and discards it.
+```text
+dag squares
+  stage generate (workers=1)
+  stage square (workers=4)
+  stage print (workers=1)
+squares/generate → squares/numbers (capacity=16) → squares/square
+squares/square → squares/results (capacity=8) → squares/print
+```
+
+`squares.run().format()` shows the final snapshot of one execution.
+
+Each lowercase `stage` block runs once during wiring. Connect ports with `from`
+and `to`, then return a `Stage` as the last expression, either with inline `work`
+or a factory like `Square().calculate(...)`. Each execution reuses those ports
+and stage definitions. The uppercase `Stage` block initializes once per execution,
+then each worker runs `work`. Output order can vary.
 
 `channel<Int>("numbers")` declares a `Connection<Int>` backed by a fresh queue
 for each execution. A stage accesses the queue through a port: `from(numbersChannel)`
@@ -61,25 +79,42 @@ returns an `Input<Int>` and `to(numbersChannel)` returns an `Output<Int>`. The q
 64 items by default. With `capacity = 0`, each send waits for a receiver
 instead of buffering an item (a rendezvous).
 
-**Wire ports in `stage`, initialize shared resources in `Stage`, and send or
-receive only in `work`.** Helpers and child coroutines running under that worker
+**Send or receive only in `work`.** Helpers and child coroutines running under that worker
 can use its ports. Strom checks port access at runtime and rejects sends and
 receives during initialization, cleanup or another stage's work. Keep each
 iterator local to the worker that reads it.
+
+## Where should mutable state live?
+
+Ordinary variables declared in `dag` or lowercase `stage` are shared across
+runs, including concurrent ones. Create state where you need it and synchronize
+access when workers can mutate it concurrently.
+
+| Who needs it? | Where to create it | Example |
+|---|---|---|
+| One worker | Inside `work { … }`, before the loop | A reusable buffer |
+| All workers of one stage in one run | In a `resource` in that stage | A thread-safe set of IDs already processed |
+| Several stages in one run | In a [resource](#dag-stage-and-worker-cleanup) in their common DAG | A thread-safe client |
+| Multiple runs | During wiring or outside `dag` | An application-managed database pool |
+
+For example, put a deduplication set in a stage resource so all workers agree on which
+IDs they've seen and each run starts empty. Inside `work`, two workers could
+process the same ID. Directly in `stage`, a later run could skip IDs from an earlier one.
 
 ## What does Strom check before execution?
 
 If a `stage`, `channel` or nested `dag` declaration throws, no stage initializes
 and no worker starts. Uncaught exceptions propagate unchanged. If you catch the
 exception and finish wiring, Strom throws `IllegalStateException` with the first
-failed declaration's path and original cause. The next run builds a fresh graph.
+failed declaration's path and original cause. In either case, `dag()` fails
+without returning a runnable graph.
 
 For optional stages, resolve the configuration before declaring the stage and
 skip the declaration if needed. You can also recover from a configuration error
 inside a factory as long as the declaration completes successfully. Strom cannot
 undo side effects of your wiring code.
 
-Each `run()` or `start(scope)` checks the wiring before any stage initializes:
+`dag()` checks the wiring once. Neither `run()` nor `start(scope)` repeats it:
 
 - Every channel needs at least one producer and one consumer. Several stages can
   share a channel, but each stage can declare `from` or `to` only once per
@@ -139,11 +174,10 @@ workers run. A nonblocking suspending client usually needs no switch. For a
 single blocking call in otherwise CPU-bound work, use Kotlin's
 `withContext(Dispatchers.IO)` around just that call.
 
-Strom still wires and validates the graph synchronously on the calling thread.
-After validation, the stage dispatcher covers `Stage` initialization, `work`
-and both worker and stage cleanup. Each DAG uses its own effective dispatcher
-for DAG cleanup and `onUndelivered` on channels it declares. Changing dispatchers
-doesn't change which scope owns or cancels the execution.
+`dag()` always wires and validates on the calling thread. Each DAG or stage
+initializes and cleans up its resources on its own effective dispatcher. The
+stage dispatcher also covers `Stage` initialization, `work` and worker cleanup.
+`onUndelivered` uses the dispatcher of the DAG that declared the channel.
 
 ### Inspect or cancel a running execution
 
@@ -209,10 +243,14 @@ fail together, and cancelling the parent still cancels both executions.
 ## Reuse a component across executions
 
 The [catalog export](../example/src/main/kotlin/example/Export.kt) uses a `ProductFetcher`
-with a long-lived fetch client. Its `downloadProductNames` method takes the current execution's
-channels as named, typed parameters. One batch can produce both products and errors.
+with a long-lived fetch client. Its `downloadProductNames` method takes typed
+ports during wiring. One batch can produce both products and errors.
 
 ```kotlin
+import strom.Input
+import strom.Output
+import strom.Stage
+
 class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>) {
     fun downloadProductNames(
         batches: Input<List<Request>>,
@@ -248,14 +286,21 @@ stage("fetch", workers = 2) {
 }
 ```
 
-`downloadProductNames` creates a fresh `Stage` during wiring. You choose the method
-name. The two workers start fetching only when they enter `work`.
-Keep execution-specific channels in the returned `Stage`.
-If you share a component across runs, its dependencies must support concurrent calls.
+`downloadProductNames` runs once, not once per execution. The two workers start
+fetching only when they enter `work`. The client must support concurrent calls
+from workers and overlapping runs.
 
 ## DAG, stage and worker cleanup
 
-Register `onCleanup` where the resource belongs. Cancellation travels down the
+Declare `resource` in `dag` to share a value across stages, or in lowercase
+`stage` to share it only among that stage's workers. Each execution initializes
+resources eagerly in registration order on the owner's dispatcher. A DAG does
+this before starting its stages and nested DAGs; a stage does it before `Stage`
+initialization and its workers. Read `client.value` in `work`, in `Stage`
+initialization or in another resource initializer after the client is ready.
+
+Register `onCleanup` inside the resource initializer, `Stage` or `work`, not
+directly in the wiring blocks. Cancellation travels down the
 execution tree. Cleanup travels back up: each worker waits for its attached child
 coroutines, each stage waits for its workers and initialization children, and each
 DAG waits for its stages and nested DAGs. When a failure reaches Strom's worker
@@ -271,6 +316,9 @@ outlive the worker. Use `coroutineScope` inside `work` to keep parallel tasks
 with their worker:
 
 ```kotlin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
 work {
     coroutineScope {
         launch {
@@ -297,18 +345,16 @@ close it in their nearest common DAG. Here `resolve` closes its client after
 both stages finish, even if other parts of `export` are still running:
 
 ```kotlin
+import strom.dag
+
 val pipeline = dag("export") {
-    onCleanup {
-        logExportFinished()
-    }
     dag("resolve") {
-        val client = lazy {
-            createClient()
-        }
-        onCleanup {
-            if (client.isInitialized()) {
-                client.value.close()
+        val client = resource {
+            val client = createClient()
+            onCleanup {
+                client.close()
             }
+            client
         }
         stage("products") {
             work {
@@ -324,33 +370,27 @@ val pipeline = dag("export") {
 }
 ```
 
-The `dag` block wires the graph synchronously on every start. Register callbacks
-there, but defer acquisition until execution, as `lazy` does above. Invalid graphs
-and DAGs cancelled before they start never enter their cleanup scope. Wiring
-ends when the `dag` block returns. You cannot add stages, channels or nested
-DAGs to the running graph from `onCleanup`.
-
-Wire ports in `stage`. Open shared resources in `Stage`, which runs only after
-validation. Open worker-local resources in `work`. Here four workers share one
-client, but each borrows its own buffer:
+If only one stage needs a client, declare the resource in that stage.
+Here four workers share one client per run, but each borrows its own buffer:
 
 ```kotlin
 stage("fetch", workers = 4) {
     val requests = from(requestsChannel)
     val products = to(productsChannel)
-    Stage {
-        val client = createClient()
+    val client = resource {
+        val opened = createClient()
         onCleanup {
-            client.close()
+            opened.close()
         }
-        work {
-            val buffer = pool.acquire()
-            onCleanup {
-                pool.release(buffer)
-            }
-            for (request in requests) {
-                products.send(client.fetch(request, buffer))
-            }
+        opened
+    }
+    work {
+        val buffer = pool.acquire()
+        onCleanup {
+            pool.release(buffer)
+        }
+        for (request in requests) {
+            products.send(client.value.fetch(request, buffer))
         }
     }
 }
@@ -359,7 +399,9 @@ stage("fetch", workers = 4) {
 Register cleanup immediately after acquisition. Each worker releases its buffer
 when it exits. The stage closes the client once all its workers finish cleanup.
 If initialization fails, Strom still runs the callbacks registered so far.
-Without shared setup, return `work` directly from `stage`.
+Use a separate `resource` for each independent value. A single initializer can
+also register multiple callbacks. In a reusable `Stage`, you can initialize
+shared state directly before `work`.
 
 If opening and closing the client block, prefer `dispatcher = Dispatchers.IO`
 on the stage. If you switch only for acquisition, **register cleanup before
@@ -368,15 +410,19 @@ the newly opened client. The callback runs on the stage dispatcher, so switch
 again if closing also blocks:
 
 ```kotlin
-// Inside Stage, using kotlinx.coroutines.withContext
-val client = withContext(Dispatchers.IO) {
-    val opened = createClient()
-    onCleanup {
-        withContext(Dispatchers.IO) {
-            opened.close()
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+val client = resource {
+    withContext(Dispatchers.IO) {
+        val opened = createClient()
+        onCleanup {
+            withContext(Dispatchers.IO) {
+                opened.close()
+            }
         }
+        opened
     }
-    opened
 }
 ```
 
@@ -386,6 +432,7 @@ remaining queued items before running its own cleanup. Only stages in the
 declaring DAG or its descendants can use `from` or `to` with that channel.
 Strom rejects other connections before workers start. To connect sibling DAGs,
 declare the channel in their common ancestor and close its pool there.
+`onUndelivered` can read `pool.value` if the pool belongs to that DAG or an ancestor.
 
 Within each scope, `onCleanup` callbacks run in reverse registration order on
 success, failure and cancellation. `onCleanup`, `Batch.onDiscard` and
@@ -454,6 +501,10 @@ Drain both inputs concurrently. For example, to merge two channels of product ID
 into `idsChannel`, use `async`, `awaitAll` and `coroutineScope` from `kotlinx.coroutines`:
 
 ```kotlin
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
 stage("merge") {
     val inputs = listOf(from(hitsChannel), from(missesChannel))
     val ids = to(idsChannel)
@@ -543,6 +594,8 @@ starts, the output channel owns the entire batch. For pooled buffers, cover all
 three places where an item can be discarded:
 
 ```kotlin
+import strom.Batch
+
 val buffersChannel = channel<Buffer>("buffers", capacity = 16) { buffer ->
     pool.release(buffer)
 }
@@ -588,8 +641,8 @@ val filesChannel = channel<Path>("files", capacity = 100, cleanupWorkers = 4) { 
 ```
 
 Cleanup can overlap processing. A failed `send` can return before the callback
-finishes. The owning DAG waits for all releases before running its own
-`onCleanup`, even on cancellation.
+finishes. The owning DAG waits for all releases before cleaning up its
+resources, even on cancellation.
 
 **Repeatedly cancelling sends or receives can build a cleanup backlog.**
 Even after a successful send, Kotlin can discard the item if the receiver is
@@ -644,15 +697,14 @@ has a `StageExecutionException` as the cause, with the timeout underneath it.
 Graph construction and validation errors, ordinary cancellation and JVM `Error`s
 propagate without this wrapper.
 
-If you previously caught a specific execution failure such as `AbandonedQueueException`,
-catch `DagExecutionException` instead and check its `cause`. When a worker calls
+Check `cause` for a specific failure such as `AbandonedQueueException`. When a worker calls
 `inner.run()` and lets its failure propagate, both snapshots report the original
 exception type and message, including timeouts. Each names its own worker:
 the inner snapshot identifies where the failure started, and the outer snapshot
 identifies the caller. The inner `DagExecutionException` retains its snapshot in
 the cause chain.
 
-`snapshot.firstFailure` describes the first stage or worker failure, including
+`snapshot.firstFailure` describes the first recorded execution failure, including
 initialization errors and queue violations. It can differ from the exception
 that triggered cancellation. For example, if a fatal cleanup error cancels a
 sibling and that sibling fails during shutdown, `firstFailure` describes the
@@ -676,9 +728,9 @@ cancellation leave `firstFailure` null.
 
 Worker paths such as `export/resolve/fetch/worker-2` are stable across runs.
 Strom prefixes each `CoroutineName` with the execution UUID, so the full name
-is `"${execution.id}/${failure.path}"`. Workers are numbered from 1. If initialization fails
-or Strom detects an abandoned queue after the workers return, `worker` is null and `path` names
-the stage. Concurrent failures can race; the first recorded failure is a starting
+is `"${execution.id}/${failure.path}"`. Workers are numbered from 1. If initialization fails,
+`worker` is null and `path` names the DAG or stage that was initializing. An abandoned queue
+detected after workers return also names the stage. Concurrent failures can race; the first recorded failure is a starting
 point for investigation, not a guarantee of chronological order.
 
 ## How fast is a run moving?

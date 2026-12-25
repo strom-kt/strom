@@ -23,7 +23,7 @@ public data class WorkerSnapshot(
 
 // Children inherit the same worker and can operate on several ports concurrently.
 internal class Worker(
-    private val stage: Node,
+    val stage: Node,
     private val number: Int,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<Worker>
@@ -31,7 +31,7 @@ internal class Worker(
     val path = "${stage.path}/worker-$number"
     @Volatile private var working = false
 
-    fun canUsePortsOf(node: Node): Boolean = stage === node && working
+    fun canUsePortsOf(node: NodePlan): Boolean = stage.plan === node && working
 
     private var status = Status.PENDING
     private var startedAt: Instant? = null
@@ -41,12 +41,12 @@ internal class Worker(
     private var emitted = 0L
     private val pending = mutableListOf<PendingOperation>()
 
-    suspend fun execute(work: Work, report: ExecutionReport) {
+    suspend fun execute(work: Work, report: ExecutionReport, parent: StageScope) {
         synchronized(this) {
             startedAt = Instant.now()
             status = Status.RUNNING
         }
-        val scope = WorkerScope()
+        val scope = WorkerScope(parent)
         working = true
         try {
             report.runScope(stage.path, number) { work.block(scope) }

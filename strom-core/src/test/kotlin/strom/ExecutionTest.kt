@@ -56,9 +56,9 @@ class ExecutionTest {
             events.add(event to currentCoroutineContext()[ContinuationInterceptor])
         }
         val pipeline = dag("export", dispatcher = root) {
-            onCleanup { record("root") }
+            resource { onCleanup { record("root") } }
             dag("save", dispatcher = nested) {
-                onCleanup { record("nested") }
+                resource { onCleanup { record("nested") } }
                 val rowsChannel = channel<Int>("rows") { record("release $it") }
                 stage("read") {
                     val rows = to(rowsChannel)
@@ -461,22 +461,23 @@ class ExecutionTest {
     }
 
     @Test
-    fun `duplicate ports are rejected within a stage in either direction`() = runTest {
+    fun `duplicate ports are rejected within a stage in either direction`() {
         for (duplicateInput in listOf(true, false)) {
-            val pipeline = dag("export") {
-                val items = channel<Int>("items")
-                stage("read") {
-                    to(items)
-                    if (!duplicateInput) to(items)
-                    work {}
-                }
-                stage("save") {
-                    from(items)
-                    if (duplicateInput) from(items)
-                    work {}
+            val failure = assertFailsWith<IllegalArgumentException> {
+                dag("export") {
+                    val items = channel<Int>("items")
+                    stage("read") {
+                        to(items)
+                        if (!duplicateInput) to(items)
+                        work {}
+                    }
+                    stage("save") {
+                        from(items)
+                        if (duplicateInput) from(items)
+                        work {}
+                    }
                 }
             }
-            val failure = assertFailsWith<IllegalArgumentException> { pipeline.start(this) }
             val stage = if (duplicateInput) "save" else "read"
             assertTrue("export/$stage" in failure.message.orEmpty())
             assertTrue("export/items" in failure.message.orEmpty())
@@ -484,42 +485,46 @@ class ExecutionTest {
     }
 
     @Test
-    fun `extra cleanup workers require an undelivered callback`() = runTest {
-        val pipeline = dag("export") {
-            val items = channel<Int>("items", cleanupWorkers = 2)
-            stage("read") { to(items); work {} }
-            stage("save") { from(items); work {} }
+    fun `extra cleanup workers require an undelivered callback`() {
+        val failure = assertFailsWith<IllegalArgumentException> {
+            dag("export") {
+                val items = channel<Int>("items", cleanupWorkers = 2)
+                stage("read") { to(items); work {} }
+                stage("save") { from(items); work {} }
+            }
         }
-        val failure = assertFailsWith<IllegalArgumentException> { pipeline.start(this) }
         assertTrue("onUndelivered" in failure.message.orEmpty())
     }
 
     @Test
-    fun `a stage factory cannot discard inline work or define it twice`() = runTest {
+    fun `a stage factory cannot discard inline work or define it twice`() {
         for (anotherInline in listOf(true, false)) {
-            val pipeline = dag("export") {
-                stage("save") {
-                    work {}
-                    if (anotherInline) work {} else Stage { work {} }
+            val failure = assertFailsWith<IllegalArgumentException> {
+                dag("export") {
+                    stage("save") {
+                        work {}
+                        if (anotherInline) work {} else Stage { work {} }
+                    }
                 }
             }
-            val failure = assertFailsWith<IllegalArgumentException> { pipeline.start(this) }
             assertTrue("export/save" in failure.message.orEmpty())
         }
     }
 
     @Test
-    fun `conditional work and reusable stages can be selected on each run`() = runTest {
+    fun `conditional work and reusable stages are selected at declaration`() = runTest {
         val calls = mutableListOf<String>()
         val reusable = Stage { work { calls.add("save") } }
-        val pipeline = dag("export") {
+        fun export() = dag("export") {
             stage("save") {
                 if (calls.isEmpty()) work { calls.add("preview") } else reusable
             }
         }
-        pipeline.run()
-        pipeline.run()
-        assertEquals(listOf("preview", "save"), calls)
+        val preview = export()
+        preview.run()
+        preview.run()
+        export().run()
+        assertEquals(listOf("preview", "preview", "save"), calls)
     }
 
     @Test
@@ -540,16 +545,17 @@ class ExecutionTest {
     }
 
     @Test
-    fun `cycle diagnostics exclude the path leading to a nested self loop`() = runTest {
-        val pipeline = dag("export") {
-            val items = channel<Int>("items")
-            stage("source") { to(items); work {} }
-            dag("nested") {
-                val retry = channel<Int>("retry")
-                stage("fetch") { from(items); from(retry); to(retry); work {} }
+    fun `cycle diagnostics exclude the path leading to a nested self loop`() {
+        val failure = assertFailsWith<IllegalArgumentException> {
+            dag("export") {
+                val items = channel<Int>("items")
+                stage("source") { to(items); work {} }
+                dag("nested") {
+                    val retry = channel<Int>("retry")
+                    stage("fetch") { from(items); from(retry); to(retry); work {} }
+                }
             }
         }
-        val failure = assertFailsWith<IllegalArgumentException> { pipeline.start(this) }
         assertEquals(
             "Cycle detected: stage:export/nested/fetch → channel:export/nested/retry → stage:export/nested/fetch",
             failure.message,
@@ -557,11 +563,10 @@ class ExecutionTest {
     }
 
     @Test
-    fun `caught nested DAG failure prevents partial execution but not a fresh run`() = runTest {
+    fun `caught nested DAG failure prevents partial execution but not a fresh declaration`() = runTest {
         val missing = IllegalStateException("missing configuration")
-        var configured = false
         val events = mutableListOf<String>()
-        val pipeline = dag("export") {
+        fun export(configured: Boolean) = dag("export") {
             try {
                 dag("optional") {
                     stage("upload") {
@@ -576,66 +581,69 @@ class ExecutionTest {
                 assertTrue(e === missing)
             }
         }
-        val failure = assertFailsWith<IllegalStateException> { pipeline.run() }
-        // Coroutine stack-trace recovery can copy the exception crossing run()'s scope.
-        assertTrue(generateSequence(failure.cause) { it.cause }.last() === missing)
+        val failure = assertFailsWith<IllegalStateException> { export(configured = false) }
+        assertTrue(failure.cause === missing)
         assertTrue("export/optional" in failure.message.orEmpty())
         assertTrue(events.isEmpty())
-        configured = true
-        pipeline.run()
+        export(configured = true).run()
         assertEquals(listOf("initialize", "upload"), events)
     }
 
     @Test
-    fun `first caught stage failure takes precedence over later declarations and dangling ports`() = runTest {
+    fun `first caught stage failure takes precedence over later declarations and dangling ports`() {
         val missing = IllegalArgumentException("missing configuration")
-        val pipeline = dag("export") {
-            dag("nested") {
-                val items = channel<Int>("items")
-                assertFailsWith<IllegalArgumentException> {
-                    stage("read") {
-                        to(items)
-                        throw missing
+        val failure = assertFailsWith<IllegalStateException> {
+            dag("export") {
+                dag("nested") {
+                    val items = channel<Int>("items")
+                    assertFailsWith<IllegalArgumentException> {
+                        stage("read") {
+                            to(items)
+                            throw missing
+                        }
                     }
                 }
+                assertFailsWith<IllegalArgumentException> { channel<Int>("invalid", capacity = -1) }
             }
-            assertFailsWith<IllegalArgumentException> { channel<Int>("invalid", capacity = -1) }
         }
-        val failure = assertFailsWith<IllegalStateException> { pipeline.start(this) }
         assertTrue(failure.cause === missing)
         assertTrue("export/nested/read" in failure.message.orEmpty())
     }
 
     @Test
-    fun `caught channel declaration failure invalidates even an otherwise valid graph`() = runTest {
-        val pipeline = dag("export") {
-            assertFailsWith<IllegalArgumentException> { channel<Int>("files", capacity = -1) }
+    fun `caught channel declaration failure invalidates even an otherwise valid graph`() {
+        val failure = assertFailsWith<IllegalStateException> {
+            dag("export") {
+                assertFailsWith<IllegalArgumentException> { channel<Int>("files", capacity = -1) }
+            }
         }
-        val failure = assertFailsWith<IllegalStateException> { pipeline.start(this) }
         assertTrue("export/files" in failure.message.orEmpty())
         assertIs<IllegalArgumentException>(failure.cause)
     }
 
     @Test
-    fun `invalid wiring fails before workers start`() = runTest {
-        val invalid = dag("export") { channel<Int>("bad/name") }
-        val failure = assertFailsWith<IllegalArgumentException> { invalid.start(this) }
-        assertTrue("bad/name" in failure.message.orEmpty())
-        val cycle = dag("cycle") {
-            val a = channel<Int>("a")
-            val b = channel<Int>("b")
-            stage("one") { from(a); to(b); work { error("started") } }
-            stage("two") { from(b); to(a); work { error("started") } }
+    fun `invalid wiring fails at declaration`() {
+        val failure = assertFailsWith<IllegalArgumentException> {
+            dag("export") { channel<Int>("bad/name") }
         }
-        val loop = assertFailsWith<IllegalArgumentException> { cycle.start(this) }
+        assertTrue("bad/name" in failure.message.orEmpty())
+        val loop = assertFailsWith<IllegalArgumentException> {
+            dag("cycle") {
+                val a = channel<Int>("a")
+                val b = channel<Int>("b")
+                stage("one") { from(a); to(b); work { error("started") } }
+                stage("two") { from(b); to(a); work { error("started") } }
+            }
+        }
         assertEquals(
             "Cycle detected: stage:cycle/two → channel:cycle/a → stage:cycle/one → channel:cycle/b → stage:cycle/two",
             loop.message,
         )
-        val dangling = dag("dangling") {
-            val queue = channel<Int>("queue")
-            stage("read") { Generate(1..10, to(queue)) }
+        assertFailsWith<IllegalArgumentException> {
+            dag("dangling") {
+                val queue = channel<Int>("queue")
+                stage("read") { Generate(1..10, to(queue)) }
+            }
         }
-        assertFailsWith<IllegalArgumentException> { dangling.start(this) }
     }
 }

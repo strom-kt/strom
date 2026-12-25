@@ -205,7 +205,7 @@ class OwnershipTest {
         var releasedAtClose = -1
         val run = dag("export") {
             dag("nested") {
-                onCleanup { releasedAtClose = released.size }
+                resource { onCleanup { releasedAtClose = released.size } }
                 val items = channel<Int>("items", capacity = 5, cleanupWorkers = 2) { item ->
                     active++
                     peak = maxOf(peak, active)

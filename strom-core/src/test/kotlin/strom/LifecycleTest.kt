@@ -27,7 +27,9 @@ class LifecycleTest {
     @Test
     fun `cleanup history keeps the first ten summaries including timeouts across scopes`() = runTest {
         val snapshot = dag("export") {
-            repeat(10) { index -> onCleanup { error("root $index") } }
+            resource {
+                repeat(10) { index -> onCleanup { error("root $index") } }
+            }
             stage("fetch") {
                 Stage {
                     onCleanup { error("shared") }
@@ -237,7 +239,7 @@ class LifecycleTest {
         val original = object : IllegalArgumentException("primary") {}
         val failure = assertFailsWith<DagExecutionException> {
             dag("export") {
-                onCleanup { throw InternalError("close", original) }
+                resource { onCleanup { throw InternalError("close", original) } }
                 stage("fetch") { work { throw original } }
             }.run()
         }
@@ -250,15 +252,18 @@ class LifecycleTest {
     fun `captured root and nested builders cannot change wiring during cleanup`() = runTest {
         fun DagBuilder.tryLateWiring() {
             val builder = this
-            onCleanup { builder.stage("late") { work {} } }
-            onCleanup { builder.channel<Int>("late") }
-            onCleanup { builder.dag("extra") {} }
+            resource {
+                onCleanup { builder.stage("late") { work {} } }
+                onCleanup { builder.channel<Int>("late") }
+                onCleanup { builder.dag("extra") {} }
+                onCleanup { builder.resource { Unit } }
+            }
         }
         val snapshot = dag("export") {
             tryLateWiring()
             dag("nested") { tryLateWiring() }
         }.run()
-        assertEquals(6L, snapshot.cleanupFailures.count)
+        assertEquals(8L, snapshot.cleanupFailures.count)
         assertEquals(IllegalStateException::class.java.name, snapshot.cleanupFailures.first?.exceptionType)
         assertTrue(snapshot.channels.isEmpty())
         assertTrue(snapshot.root.children.single().children.isEmpty())
@@ -268,10 +273,12 @@ class LifecycleTest {
     fun `cancellation joins child coroutines then cleans up each ancestor and its queues`() = runTest {
         val events = mutableListOf<String>()
         val run = dag("export") {
-            onCleanup { events.add("root") }
+            resource { onCleanup { events.add("root") } }
             dag("nested") {
-                onCleanup { delay(1); events.add("nested") }
-                onCleanup { events.add("flush"); error("flush failed") }
+                resource {
+                    onCleanup { delay(1); events.add("nested") }
+                    onCleanup { events.add("flush"); error("flush failed") }
+                }
                 val items = channel<Int>("items") { events.add("discard $it") }
                 stage("read") { Generate(1..1, to(items)) }
                 stage("sink") {
@@ -301,13 +308,18 @@ class LifecycleTest {
     fun `each nested DAG cleans up on success without waiting for unrelated siblings`() = runTest {
         val events = mutableListOf<String>()
         val pipeline = dag("export") {
-            val closed = CompletableDeferred<Unit>()
-            onCleanup { events.add("root") }
+            val closed = resource {
+                onCleanup { events.add("root") }
+                CompletableDeferred<Unit>()
+            }
             dag("nested") {
-                onCleanup { events.add("nested"); closed.complete(Unit) }
+                resource {
+                    val signal = closed.value
+                    onCleanup { events.add("nested"); signal.complete(Unit) }
+                }
                 stage("read") { work { events.add("read") } }
             }
-            stage("other") { work { closed.await(); events.add("other") } }
+            stage("other") { work { closed.value.await(); events.add("other") } }
         }
         repeat(2) { pipeline.run() }
         val expected = listOf("read", "nested", "other", "root")
@@ -315,27 +327,28 @@ class LifecycleTest {
     }
 
     @Test
-    fun `parent and sibling stages cannot read or write a nested DAG's channel`() = runTest {
+    fun `parent and sibling stages cannot read or write a nested DAG's channel`() {
         for (sibling in listOf(false, true)) {
             for (read in listOf(false, true)) {
-                val pipeline = dag("export") {
-                    lateinit var items: Connection<Int>
-                    dag("part") {
-                        items = channel("items")
-                        stage("inside") {
-                            if (read) to(items) else from(items)
-                            work {}
+                val failure = assertFailsWith<IllegalArgumentException> {
+                    dag("export") {
+                        lateinit var items: Connection<Int>
+                        dag("part") {
+                            items = channel("items")
+                            stage("inside") {
+                                if (read) to(items) else from(items)
+                                work {}
+                            }
                         }
-                    }
-                    fun DagBuilder.outside() {
-                        stage("outside") {
-                            if (read) from(items) else to(items)
-                            work {}
+                        fun DagBuilder.outside() {
+                            stage("outside") {
+                                if (read) from(items) else to(items)
+                                work {}
+                            }
                         }
+                        if (sibling) dag("partner") { outside() } else outside()
                     }
-                    if (sibling) dag("partner") { outside() } else outside()
                 }
-                val failure = assertFailsWith<IllegalArgumentException> { pipeline.start(this) }
                 val stage = if (sibling) "export/partner/outside" else "export/outside"
                 assertTrue(failure.message.orEmpty().contains(stage))
                 assertTrue(failure.message.orEmpty().contains("export/part/items"))
@@ -348,12 +361,12 @@ class LifecycleTest {
         val events = mutableListOf<String>()
         val run = dag("export") {
             val items = channel<Int>("items") { events.add("discard $it") }
-            onCleanup { events.add("root") }
+            resource { onCleanup { events.add("root") } }
             dag("nested") {
                 dag("source") {
                     stage("read") { Generate(1..1, to(items)) }
                 }
-                onCleanup { events.add("nested") }
+                resource { onCleanup { events.add("nested") } }
             }
             dag("destination") {
                 stage("sink") {
@@ -375,9 +388,9 @@ class LifecycleTest {
         val ready = CompletableDeferred<Unit>()
         val failure = assertFailsWith<InternalError> {
             dag("export") {
-                onCleanup { events.add("root") }
+                resource { onCleanup { events.add("root") } }
                 dag("nested") {
-                    onCleanup { events.add("nested") }
+                    resource { onCleanup { events.add("nested") } }
                     stage("fail") {
                         work {
                             ready.await()
@@ -594,10 +607,11 @@ class LifecycleTest {
     }
 
     @Test
-    fun `invalid wiring never acquires resources`() = runTest {
+    fun `invalid wiring never acquires resources`() {
         var acquired = false
         assertFailsWith<IllegalArgumentException> {
             dag("invalid") {
+                resource { acquired = true }
                 val items = channel<Int>("items")
                 stage("read") {
                     to(items)
@@ -606,7 +620,7 @@ class LifecycleTest {
                         work {}
                     }
                 }
-            }.run()
+            }
         }
         assertEquals(false, acquired)
     }

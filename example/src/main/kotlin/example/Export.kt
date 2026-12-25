@@ -5,6 +5,7 @@ import strom.Batch
 import strom.DagExecution
 import strom.Input
 import strom.Output
+import strom.Resource
 import strom.Stage
 import strom.dag
 import java.nio.file.Path
@@ -30,22 +31,24 @@ class Export(
     private val productFetcher = ProductFetcher(fetch)
 
     suspend fun run(directory: Path, onStart: (DagExecution) -> Unit = {}) {
-        val workspace = createTempDirectory(directory, "staging-")
-        val cleanup = AutoCloseable {
-            check(workspace.toFile().deleteRecursively()) {
-                "Could not remove staging directory $workspace"
-            }
-        }
-        cleanup.use {
-            coroutineScope {
-                val execution = pipeline(workspace).start(this)
-                onStart(execution)
-                execution.await()
-            }
+        coroutineScope {
+            val execution = pipeline(directory).start(this)
+            onStart(execution)
+            val snapshot = execution.await()
+            check(snapshot.cleanupFailures.count == 0L) { snapshot.cleanupFailures.toString() }
         }
     }
 
-    private fun pipeline(workspace: Path) = dag("catalog") {
+    private fun pipeline(directory: Path) = dag("catalog") {
+        val workspace = resource {
+            val staging = createTempDirectory(directory, "staging-")
+            onCleanup {
+                check(staging.toFile().deleteRecursively()) {
+                    "Could not remove staging directory $staging"
+                }
+            }
+            staging
+        }
         val linesChannel = channel<Line>("lines", 8)
         val requestsChannel = channel<Request>("requests", 8)
         val productsChannel = channel<Product>("products", 8)
@@ -132,12 +135,12 @@ class Export(
         }
     }
 
-    private fun partition(products: Input<Product>, workspace: Path, files: Output<Path>) = Stage {
+    private fun partition(products: Input<Product>, workspace: Resource<Path>, files: Output<Path>) = Stage {
         work {
             val rows = mutableListOf<String>()
             var part = 0
             suspend fun flush() {
-                val file = workspace.resolve("part-${++part}.tsv")
+                val file = workspace.value.resolve("part-${++part}.tsv")
                 file.writeLines(rows)
                 rows.clear()
                 files.send(file)
@@ -154,9 +157,9 @@ class Export(
         }
     }
 
-    private fun report(errors: Input<String>, workspace: Path, files: Output<Path>) = Stage {
+    private fun report(errors: Input<String>, workspace: Resource<Path>, files: Output<Path>) = Stage {
         work {
-            val file = workspace.resolve("errors.log")
+            val file = workspace.value.resolve("errors.log")
             file.bufferedWriter().use { writer ->
                 for (error in errors) {
                     writer.appendLine(error)
