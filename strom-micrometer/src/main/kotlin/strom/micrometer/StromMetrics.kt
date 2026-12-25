@@ -90,8 +90,12 @@ public class StromMetrics(
         val end = root.finishedAt ?: snapshot.capturedAt
         val elapsed = Elapsed.between(root.startedAt ?: end, end).coerceAtLeast(Elapsed.ZERO)
         meterRegistry.timer("strom.execution.duration", tags.and("outcome", root.status.name.lowercase())).record(elapsed)
-        snapshot.firstFailure?.let {
-            meterRegistry.counter("strom.stage.failures", tags.and("stage", it.stagePath.relativeTo(root))).increment()
+        snapshot.firstFailure?.let { failure ->
+            root.forEachStage { stage ->
+                if (stage.path == failure.stagePath) {
+                    meterRegistry.counter("strom.stage.failures", tags.and("stage", stage.path.relativeTo(root))).increment()
+                }
+            }
         }
         if (snapshot.cleanupFailures.fatal != null) {
             meterRegistry.counter("strom.execution.cleanup.fatal", tags).increment()

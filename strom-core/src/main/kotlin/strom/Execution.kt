@@ -96,6 +96,7 @@ public data class CleanupFailure(
 )
 
 public data class Failure(
+    /** Full path of the failing stage, or of the DAG if its resource initialization failed. */
     val stagePath: String,
     val worker: Int?,
     val exceptionType: String,

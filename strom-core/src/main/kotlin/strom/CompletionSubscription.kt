@@ -44,7 +44,11 @@ public class CompletionSubscription internal constructor(
         events.close()
     }
 
-    /** Stop delivery and wait for the reader. Only events still in the queue count as discarded. */
+    /**
+     * Stop delivery and wait for the reader. Only events still in the queue count as discarded.
+     * @throws ConsumerShutdownTimeoutException if the reader exceeds [timeout].
+     * @throws IllegalStateException if the reader exits early with queued events. The message includes the discarded count.
+     */
     public suspend fun shutdown(reader: Job, timeout: Duration = 1.seconds) {
         require(timeout.isPositive() && timeout.isFinite()) { "Shutdown timeout must be positive and finite" }
         close()

@@ -60,7 +60,7 @@ names stable across requests. UUIDs, worker numbers and exceptions stay in snaps
 | --- | --- |
 | `strom.execution.duration` | Timer by `outcome`: `completed`, `failed`, `cancelled`. Its count gives execution totals. A run cancelled before starting records zero duration. |
 | `strom.execution.cleanup.failures`, `strom.execution.cleanup.fatal` | Ordinary cleanup exceptions and runs with a fatal cleanup error, respectively. |
-| `strom.stage.failures` | Executions whose first recorded stage failure occurred here. |
+| `strom.stage.failures` | Executions whose first recorded failure occurred in this stage, including stage initialization. DAG resource failures count toward the failed execution timer only. |
 | `strom.stage.received`, `strom.stage.emitted` | Messages taken and sent by the stage. |
 | `strom.channel.sent`, `strom.channel.received` | Messages sent and taken on the channel. Use rates of these counters for throughput. |
 

@@ -224,6 +224,30 @@ class StromMetricsTest {
     }
 
     @Test
+    fun `only stage initialization failures count against a stage`() = runTest {
+        val history = ExecutionRegistry()
+        val metrics = StromMetrics(history, meters, this)
+        for (path in listOf("export", "export/nested", "export/export")) {
+            val pipeline = dag("export") {
+                resource { check(path != "export") }
+                dag("nested") {
+                    resource { check(path != "export/nested") }
+                }
+                stage("export") {
+                    resource { check(path != "export/export") }
+                    work {}
+                }
+            }
+            val failure = assertFailsWith<DagExecutionException> { pipeline.run(history) }
+            assertEquals(path, history.snapshot(failure.snapshot.id)?.firstFailure?.path)
+        }
+        metrics.shutdown()
+        assertEquals(3L, outcomes("failed"))
+        assertNull(meters.find("strom.stage.failures").tag("stage", "nested").counter())
+        assertEquals(1.0, meters.get("strom.stage.failures").tag("stage", "export").counter().count())
+    }
+
+    @Test
     fun `fatal cleanup and ordinary cleanup are separate from the first stage failure`() = runTest {
         val metrics = StromMetrics(registry, meters, this)
         val failing = dag("export") {

@@ -311,29 +311,32 @@ in their common DAG instead.
 An attached child runs under the current stage or worker's coroutine job.
 `StageScope` and `WorkerScope` provide lifecycle callbacks, but neither is a
 Kotlin `CoroutineScope`. A bare `launch` can use an outer caller's scope and
-outlive the worker. Use `coroutineScope` inside `work` to keep parallel tasks
-with their worker:
+outlive the worker. If both refreshes are required, start them inside
+`coroutineScope` and await both results:
 
 ```kotlin
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 work {
     coroutineScope {
-        launch {
+        val products = async {
             refreshProducts()
         }
-        launch {
+        val prices = async {
             refreshPrices()
         }
+        awaitAll(products, prices)
     }
 }
 ```
 
-Both tasks finish before worker cleanup starts. If `refreshProducts()` fails,
-Kotlin cancels `refreshPrices()` and waits for it to finish, including its
-`finally` blocks, before `coroutineScope` rethrows the failure. Other stages
-can still process and commit work during that time.
+An uncaught timeout in a `launch` child can leave its parent running as if the
+refresh succeeded. `awaitAll` propagates that timeout to the worker. If either
+refresh fails or times out, `coroutineScope` cancels any remaining work and
+waits for both children, including their `finally` blocks, before rethrowing.
+Other stages can still process and commit work during that time.
 
 If a child must keep running
 after the `work` body returns, launch it with `CoroutineScope(currentCoroutineContext()).launch`
@@ -369,41 +372,44 @@ val pipeline = dag("export") {
 }
 ```
 
-If only one stage needs a client, declare the resource in that stage.
-Here four workers share one client per run, but each borrows its own buffer:
+If only one stage needs a resource, declare it there. Here the application's
+`createDataSource()` opens a closeable JDBC connection pool for each run.
+Four workers share the pool, but each borrows its own connection. Use
+`Dispatchers.IO` because JDBC calls block.
 
 ```kotlin
-stage("fetch", workers = 4) {
-    val requests = from(requestsChannel)
-    val products = to(productsChannel)
-    val client = resource {
-        val opened = createClient()
+import kotlinx.coroutines.Dispatchers
+
+stage("save", workers = 4, dispatcher = Dispatchers.IO) {
+    val products = from(productsChannel)
+    val dataSource = resource {
+        val source = createDataSource()
         onCleanup {
-            opened.close()
+            source.close()
         }
-        opened
+        source
     }
     work {
-        val buffer = pool.acquire()
+        val connection = dataSource.value.connection
         onCleanup {
-            pool.release(buffer)
+            connection.close()
         }
-        for (request in requests) {
-            products.send(client.value.fetch(request, buffer))
+        for (product in products) {
+            saveProduct(connection, product)
         }
     }
 }
 ```
 
-Register cleanup immediately after acquisition. Each worker releases its buffer
-when it exits. The stage closes the client once all its workers finish cleanup.
+Register cleanup immediately after acquisition. Each worker returns its connection
+when it exits. The stage closes the pool once all its workers finish cleanup.
 If initialization fails, Strom still runs the callbacks registered so far.
 Use a separate `resource` for each independent value. A single initializer can
 also register multiple callbacks. In a reusable `Stage`, you can initialize
 shared state directly before `work`.
 
-If opening and closing the client block, prefer `dispatcher = Dispatchers.IO`
-on the stage. If you switch only for acquisition, **register cleanup before
+If only opening and closing a client block, you can switch dispatchers just
+for those calls. **Register cleanup before
 leaving `withContext`**. Cancellation can prevent the caller from receiving
 the newly opened client. The callback runs on the stage dispatcher, so switch
 again if closing also blocks:
@@ -425,8 +431,8 @@ val client = resource {
 }
 ```
 
-If you send pooled buffers downstream, keep the pool open until all consumers
-and `onUndelivered` callbacks finish. On cancellation, each DAG discards its
+If you send [pooled buffers](#who-releases-a-resource) downstream, keep the pool
+open until all consumers and `onUndelivered` callbacks finish. On cancellation, each DAG discards its
 remaining queued items before running its own cleanup. Only stages in the
 declaring DAG or its descendants can use `from` or `to` with that channel.
 Strom rejects other connections before workers start. To connect sibling DAGs,
@@ -563,8 +569,10 @@ The producer must not release the item in a catch block: a consumer may have
 already taken it. The consumer owns the item once `next()` returns, including
 inside a `for` loop. Release it in `finally` or transfer it to another queue.
 
-If releasing a delivered item can suspend, use `NonCancellable` so cancellation
-doesn't interrupt the release at its first suspension point:
+In the following examples, `pool` is a thread-safe buffer pool that the application
+creates outside `dag` and keeps open until all runs finish. `pool.release(buffer)`
+returns a borrowed buffer for reuse. If release can suspend, use `NonCancellable`
+so cancellation doesn't interrupt it at its first suspension point:
 
 ```kotlin
 import kotlinx.coroutines.NonCancellable
@@ -607,6 +615,42 @@ val batchesChannel = channel<List<Buffer>>("batches") { batch ->
 }
 stage("batch") {
     Batch(from(buffersChannel), to(batchesChannel), size = 8, onDiscard = pool::release)
+}
+```
+
+`pool::release` refers to the actual pool at declaration time. `Batch.onDiscard`
+doesn't provide a scope for reading a per-run `Resource` through `.value`.
+
+Once the consumer takes a batch, it owns **every buffer in that batch**. If
+processing the first buffer fails, the other seven still need to go back to
+the pool. Put `finally` around the whole batch. Here the application logs each
+release exception and continues so one failed release doesn't skip the rest:
+
+```kotlin
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
+stage("process") {
+    val batches = from(batchesChannel)
+    work {
+        for (batch in batches) {
+            try {
+                for (buffer in batch) {
+                    process(buffer)
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    for (buffer in batch) {
+                        try {
+                            pool.release(buffer)
+                        } catch (failure: Exception) {
+                            failure.printStackTrace()
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 ```
 
@@ -869,11 +913,15 @@ do not enter that queue. Subscribe again to receive future completions.
 also waits up to one second for that reader (override with a positive, finite
 `timeout`). Cancelling the caller before or during shutdown still gives the reader
 that grace period. Strom finishes cleanup before propagating caller cancellation,
-which takes precedence over shutdown errors. On timeout
-it requests cancellation and reports the consumer name, timeout and number of
-queued events discarded. An event already taken by the reader is excluded; Kotlin
-cannot forcibly stop non-cooperative code. A reader that exits early with queued
-events also causes shutdown to report the discarded count. Handle reader failures
+which takes precedence over shutdown errors.
+
+- On timeout, `shutdown` requests reader cancellation and throws
+  `ConsumerShutdownTimeoutException`. Its `discarded` property counts queued
+  events only. Kotlin cannot forcibly stop non-cooperative code.
+- If the reader exits early with queued events, `shutdown` throws
+  `IllegalStateException` with the discarded count in its message.
+
+Neither count includes events the reader already took. Handle reader failures
 in the reader's scope: `shutdown` joins the job without rethrowing its failure.
 
 ## Executable examples
