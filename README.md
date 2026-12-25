@@ -20,9 +20,6 @@ Strom runs the graph in your Kotlin coroutine scope. You can [choose a dispatche
 for a whole DAG or a single stage. Execution snapshots help you find bottlenecks
 without a separate execution engine or monitoring backend.
 
-This README describes the development API. One-time wiring, `Dag.format()` and
-`resource` are not part of the [0.2.0 release](#installation).
-
 ## Execution guarantees
 
 - `dag()` wires and [validates the graph](strom-core/README.md#what-does-strom-check-before-execution) synchronously, once. `pipeline.format()` shows the topology without starting a run.
@@ -42,7 +39,7 @@ Strom requires Java 17 or later. To install it from Maven Central, add this to `
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-core:0.2.0")
+    implementation("io.github.strom-kt:strom-core:0.3.0")
 }
 ```
 
@@ -50,7 +47,7 @@ For Micrometer metrics, use `strom-micrometer` instead. It includes `strom-core`
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-micrometer:0.2.0")
+    implementation("io.github.strom-kt:strom-micrometer:0.3.0")
 }
 ```
 

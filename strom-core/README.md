@@ -1,8 +1,7 @@
 # Strom core
 
-This guide describes the [Strom development API](../README.md). One-time wiring,
-`Dag.format()` and `resource` are not in 0.2.0. For aggregated metrics, see
-[strom-micrometer](../strom-micrometer/README.md).
+This guide covers [Strom](../README.md) blueprints, resources and execution
+snapshots. For aggregated metrics, see [strom-micrometer](../strom-micrometer/README.md).
 
 ## Define a pipeline
 
