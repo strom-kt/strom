@@ -39,7 +39,8 @@ val products = dag("products") {
         val names = to(namesChannel)
         work {
             for (id in ids) {
-                names.send(productClient.fetchName(id))
+                val name = productClient.fetchName(id)
+                names.send(name)
             }
         }
     }
