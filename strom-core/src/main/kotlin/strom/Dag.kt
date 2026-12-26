@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.util.UUID
 
 /** Declare and validate the topology once. Execution inherits the caller's dispatcher unless overridden. */
 public fun dag(
@@ -26,11 +27,16 @@ public class Dag internal constructor(
     private val plan: NodePlan,
     private val connections: List<Connection<*>>,
 ) {
-    public val name: String get() = plan.name
+    public val topology: DagTopology = DagTopology(plan, connections)
+    public val id: UUID get() = topology.id
+    public val name: String get() = topology.name
+
+    /** Mermaid flowchart source, without Markdown fences. */
+    public fun toMermaid(): String = topology.toMermaid()
 
     /** Show the declared stages and channel routes without initializing resources. */
     public fun format(): String = buildString {
-        fun appendNode(node: NodePlan, indent: String) {
+        fun appendNode(node: NodeTopology, indent: String) {
             if (node.workers == 0) {
                 appendLine("${indent}dag ${node.name}")
                 node.children.forEach { appendNode(it, "$indent  ") }
@@ -38,10 +44,10 @@ public class Dag internal constructor(
                 appendLine("${indent}stage ${node.name} (workers=${node.workers})")
             }
         }
-        appendNode(plan, "")
-        for (channel in connections) {
-            val sources = channel.producers.joinToString { it.path }
-            val targets = channel.consumers.joinToString { it.path }
+        appendNode(topology.root, "")
+        for (channel in topology.channels) {
+            val sources = channel.producers.joinToString()
+            val targets = channel.consumers.joinToString()
             appendLine("$sources → ${channel.path} (capacity=${channel.capacity}) → $targets")
         }
     }.trimEnd()
@@ -55,9 +61,9 @@ public class Dag internal constructor(
         var started = false
         val notified = if (registry != null) CompletableDeferred<Unit>() else null
         lateinit var execution: DagExecution
-        fun publish() {
+        fun publish(snapshot: ExecutionSnapshot) {
             try {
-                registry?.complete(execution.finalSnapshot)
+                registry?.complete(snapshot)
             } finally {
                 notified?.complete(Unit)
             }
@@ -78,18 +84,19 @@ public class Dag internal constructor(
             if (primary != null) {
                 if (primary !is CancellationException) root.markFailed()
                 // Publish before the failed child cancels its parent, even if nobody awaits it.
-                publish()
+                publish(execution.finalSnapshot)
                 if (primary is CancellationException || primary is Error) throw primary
                 throw DagExecutionException(execution.finalSnapshot, primary)
             }
             execution.finalSnapshot
         }
-        execution = DagExecution(root, channels, job, report, notified)
+        execution = DagExecution(topology, root, channels, job, report, notified)
         registry?.register(execution)
         job.invokeOnCompletion {
             if (!started) root.cancelPending()
+            val snapshot = execution.finalSnapshot
             // On success, commit the job outcome before publishing the final snapshot.
-            if (notified != null && !notified.isCompleted) publish()
+            if (notified != null && !notified.isCompleted) publish(snapshot)
         }
         job.start()
         return execution
@@ -220,14 +227,14 @@ public class StageBuilder internal constructor(
         checkPort(channel)
         require(node.inputs.add(channel)) { "Stage ${node.path} already declares an input from ${channel.path}" }
         channel.consumers.add(node)
-        return channel.input(node)
+        return channel.input(node, node.inputs.size - 1)
     }
 
     public fun <T> to(channel: Connection<T>): Output<T> {
         checkPort(channel)
         require(node.outputs.add(channel)) { "Stage ${node.path} already declares an output to ${channel.path}" }
         channel.producers.add(node)
-        return channel.output(node)
+        return channel.output(node, node.outputs.size - 1)
     }
 
     private fun checkPort(channel: Connection<*>) {

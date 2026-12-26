@@ -67,6 +67,9 @@ class StromMetricsTest {
     @Test
     fun `maximum ages in seconds expose a stalled worker despite recent stage progress`() {
         val now = Instant.parse("2026-01-01T00:01:00Z")
+        val topology = dag("export") {
+            stage("send", workers = 2) { work {} }
+        }.topology
         fun sample(age: Long): ExecutionSnapshot {
             val start = now.minusSeconds(age)
             val pending = PendingOperation(Operation.SEND, "export/items", start.plusMillis(500))
@@ -74,7 +77,7 @@ class StromMetricsTest {
             val busy = stuck.copy(path = "export/send/worker-2", lastProgressAt = now, pendingOperations = emptyList())
             val stage = NodeSnapshot("export/send", Status.RUNNING, start, null, 2, 2, 0, 0, emptyList(), now, listOf(stuck, busy))
             val root = NodeSnapshot("export", Status.RUNNING, start, null, 0, 0, 0, 0, listOf(stage), now)
-            return ExecutionSnapshot(UUID.randomUUID(), root, emptyList(), null, now)
+            return ExecutionSnapshot(UUID.randomUUID(), topology, root, emptyList(), null, now)
         }
         val live = LiveGauges(meters)
         live.update(listOf(sample(40), sample(3)))

@@ -1,0 +1,105 @@
+# Strom Monitor
+
+Strom Monitor is a read-only browser view of an application's `ExecutionRegistry`.
+It runs in the application JVM and serves Mermaid locally. You don't need a CDN,
+database or separate frontend installation.
+
+## Try the catalog export
+
+This module is in development for 0.4.0. From the repository root on JDK 17, run:
+
+```sh
+./gradlew :example:run --args="2 1"
+```
+
+Open the printed **Execution** URL and select the `files` channel.
+The example processes 1,000 product IDs and simulates a one-second
+fetch per batch and a 1.25-second upload per file. With one upload worker the
+export takes about four minutes, enough time to watch senders waiting for space.
+After a successful export, the dashboard stays open for three minutes. Switch
+to **Throughput** or **Bottlenecks** to inspect the result. Press Ctrl+C to exit early.
+
+## Monitor your own pipelines
+
+`strom-monitor` includes `strom-core`. Create one monitor for the lifetime of
+your application and pass its registry to `pipeline.start(scope, registry)` or
+`pipeline.run(registry)`. You can share a registry with `strom-micrometer`.
+
+```kotlin
+import strom.Dag
+import strom.ExecutionRegistry
+import strom.monitor.StromMonitor
+
+suspend fun runExports(pipeline: Dag) {
+    val registry = ExecutionRegistry()
+    StromMonitor(registry).use { monitor ->
+        println(monitor.url)
+        repeat(3) {
+            pipeline.run(registry)
+        }
+    }
+}
+```
+
+The server binds to `127.0.0.1` on a free port by default. Use
+`StromMonitor(registry, port = 8080)` for a fixed port. Anyone with local
+access can read names and failure messages. The monitor has no authentication;
+don't expose it publicly. Closing it leaves executions and the registry alone.
+
+## Inspect an execution or blueprint
+
+- **Executions** shows active runs first. Select **Include finished** for retained
+  successes, failures and cancellations. Select a name or ID for the execution
+  diagram, or **View blueprint** for the static configuration. The
+  browser refreshes every two seconds until it receives the final snapshot. Short runs
+  may finish between refreshes.
+- **Blueprints** groups runs by declaration ID, even when names match. Select a
+  name for the static diagram, Mermaid source and all its registered runs.
+- Select a stage to inspect workers and pending operations. Select a channel for
+  producers, consumers, estimated depth and pending cleanup. Orange means a sender
+  is waiting. A single snapshot cannot tell you whether the pipeline is stuck.
+
+Execution diagrams show how many messages per second each stage receives (`in`)
+and emits (`out`) across all workers and ports. A batch counts as one message,
+so a stage grouping 20 items at a time might show `100 in · 5 out`. Once a
+stage finishes, its label shows only its name. Select it to see counts and
+rates for each input and output.
+
+Channels show their receive rate until they close and drain. Select a channel
+to compare send and receive rates, even after it closes.
+
+The first and final snapshots show averages over the run so far. Between them,
+the monitor divides counter changes by the time between snapshots. `—` means
+there is no measurable interval. `0` means no transfers during the interval.
+Blueprint diagrams keep the configured worker counts and channel capacities.
+
+Moving dots indicate recent transfers, not individual messages. Higher rates
+add dots rather than speeding them up: one below 10 messages/s, two from 10,
+three from 100 and four from 1,000. Short arrows show fewer dots to keep them
+apart. Idle arrows show none. Each arrow uses
+the change in its own port's counter. On the first snapshot, the monitor uses
+the channel's last transfer time only when that end has a single stage.
+Shared endpoints start animating after the second snapshot.
+Reduced motion disables the dots. Finished runs and blueprints stay still.
+
+## Inspect a finished run
+
+Choose **Include finished** and open an execution. The summary shows cleanup
+callback counts, their combined time and any recorded errors. Concurrent
+callbacks can add up to more than wall-clock time.
+
+- **Status** shows how each stage and channel ended.
+- **Throughput** shows average rates over the whole execution.
+- **Bottlenecks** labels each stage and buffer with its largest share of time.
+  Select one for durations and percentages. Look for a full input buffer and
+  an empty output buffer around a stage that spends most of its time processing.
+  That's a place to investigate, not proof of a bottleneck.
+
+Stage percentages combine worker time, excluding cleanup. Sending and receiving
+include scheduling time. Processing includes external I/O. Buffer occupancy is
+estimated; rendezvous channels have no buffer. Strom records these totals even
+when the dashboard is closed.
+
+The monitor keeps no separate history. A blueprint appears with its first
+registered run and disappears when the registry no longer holds any of its runs.
+By default the registry retains up to 1,000 finished runs for up to ten minutes.

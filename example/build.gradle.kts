@@ -4,7 +4,7 @@ plugins {
 }
 
 dependencies {
-    implementation(project(":strom-core"))
+    implementation(project(":strom-monitor"))
 }
 
 application { mainClass.set("example.MainKt") }

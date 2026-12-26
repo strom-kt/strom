@@ -1,0 +1,84 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+:root { font: 15px/1.5 system-ui, sans-serif; color: #183346; background: #f4f7fa; font-variant-numeric: tabular-nums }
+body { margin: 0 }
+header { background: #112f42; color: white }
+main, nav { max-width: 1120px; padding: 0 24px; margin: auto }
+nav, .tools, #legend { display: flex; align-items: center; gap: 24px }
+nav strong { font-size: 21px; letter-spacing: -.04em; margin-right: 12px }
+a { color: #10649b; text-decoration: none; font-weight: 600 }
+a:hover { text-decoration: underline }
+nav a { color: #bad1df; padding: 19px 0 16px; border-bottom: 3px solid transparent }
+nav a[aria-current] { color: white; border-color: #56debd }
+#connection { margin-left: auto; color: #c0e9df }
+main { padding-bottom: 32px; overflow-wrap: anywhere }
+#heading { margin: 28px 0 18px }
+h1, h2 { margin: 0; letter-spacing: -.035em }
+h1 { font-size: 28px }
+h2 { font-size: 21px; margin-bottom: 12px }
+small, dt, .empty, .tools { color: #536b7a }
+code, pre { font: 13px/1.6 ui-monospace, monospace }
+section, details { background: white; border: 1px solid #dbe3ea; border-radius: 12px; overflow: auto }
+.tools { justify-content: space-between; margin: 14px 0; font-size: 14px }
+input { accent-color: #10649b }
+input[type=search] { font: inherit; background: white; border: 1px solid #bdcdd8; border-radius: 8px; padding: 9px 12px; width: min(52%, 320px) }
+table { width: 100%; border-collapse: collapse; text-align: left; min-width: 580px }
+th, td { padding: 14px 18px; border-bottom: 1px solid #edf1f4 }
+th { color: #536b7a; font-size: 13px; background: #f9fbfd }
+tr:last-child td { border: 0 }
+tr:hover td { background: #f7fafc }
+.empty { text-align: center; padding: 42px 12px }
+.badge { display: inline-block; background: var(--fill); color: var(--ink); border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 650; vertical-align: middle }
+[data-state] { --fill: #edf2f6; --ink: #486179; --line: #94aaba }
+[data-state=RUNNING], [data-state=STAGE] { --fill: #deeeff; --ink: #11558c; --line: #6ca2de }
+[data-state=COMPLETED], [data-state=CLOSED] { --fill: #daf5e9; --ink: #14674c; --line: #52ac8a }
+[data-state=WAITING] { --fill: #ffeac5; --ink: #844500; --line: #e59630 }
+[data-state=FAILED], .error { --fill: #ffe1de; --ink: #972e25; --line: #d46b5e }
+.error { padding: 12px; margin-bottom: 12px; border-radius: 8px; color: var(--ink); background: var(--fill) }
+#diagram:not([hidden]) { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,32%); gap: 18px; margin-bottom: 24px }
+#legend { justify-content: center; flex-wrap: wrap; gap: 6px; margin: 14px }
+#views { display: flex; justify-content: center; gap: 4px; margin: 14px 6px 0 }
+#views button { cursor: pointer; font: inherit; font-size: 14px; border: 0; border-radius: 7px; padding: 7px 10px; background: #edf2f6; color: #405d70 }
+#views button[aria-pressed=true] { background: #163e55; color: white }
+#cleanup { margin: -6px 0 18px; color: #536b7a; font-size: 14px }
+[data-state=WORK] { --fill: #e9e3fe; --ink: #593f96; --line: #9780da }
+#legend small:only-child { text-align: center }
+#graph { text-align: center; padding: 0 12px 12px; overflow: auto }
+#graph svg { width: 100%; max-height: max(85vh, 840px) }
+#graph .node { cursor: pointer }
+#graph .activity { pointer-events: none; fill: #007d99 !important; stroke: white !important; stroke-width: 1; opacity: 0; animation: transfer linear infinite }
+@keyframes transfer {
+  from { offset-distance: 6px; opacity: 0 }
+  10%, 90% { opacity: 1 }
+  to { offset-distance: calc(100% - 6px); opacity: 0 }
+}
+@media (prefers-reduced-motion: reduce) {
+  #graph .activity { animation: none }
+}
+#graph .node:focus:not(:focus-visible) { outline: none }
+#graph .node :is(rect, path, polygon) { fill: var(--fill) !important; stroke: var(--line) !important; stroke-width: 1.5px !important }
+#graph .node:is(:hover, [aria-pressed=true]) :is(rect, path, polygon) { stroke: #12374d !important; stroke-width: 3px !important }
+#graph .node text, #graph .node tspan { fill: #17364c !important; font-weight: 500 }
+aside { align-self: start; position: sticky; top: 12px; min-width: 0 }
+aside section, details { padding: 18px; margin-bottom: 12px; max-height: 75vh }
+summary { cursor: pointer; font-weight: 600 }
+dl { margin: 8px 0 }
+dl div { display: flex; gap: 12px; justify-content: space-between; border-top: 1px solid #edf1f4; padding: 7px 0 }
+dt { flex-shrink: 0 }
+dd { margin: 0; text-align: right; font-weight: 550 }
+aside p { font-size: 14px }
+@media (max-width: 740px) {
+  main, nav { padding-inline: 12px }
+  nav, .tools { gap: 12px }
+  nav strong { margin: 0 }
+  #connection { font-size: 11px }
+  #diagram:not([hidden]) { grid-template-columns: minmax(0,1fr) }
+  aside { position: static }
+  th, td { padding: 10px 6px; white-space: nowrap }
+  table { min-width: 0; font-size: 13px; overflow-wrap: normal }
+  td:has(a), td:has(.badge) { white-space: normal; overflow-wrap: anywhere }
+  td a code { display: block; white-space: nowrap }
+  td .badge { white-space: nowrap; font-size: 11px; padding: 3px 5px }
+  tr > :nth-child(4):not(:last-child) { display: none }
+  #graph svg { max-height: none }
+}

@@ -10,6 +10,14 @@ public enum class Operation { SEND, RECEIVE }
 
 public data class PendingOperation(val operation: Operation, val channelPath: String, val since: Instant)
 
+/** Disjoint elapsed times in work, excluding cleanup. Pending operations include scheduling time. */
+public data class WorkerTiming(
+    val receivingNanos: Long = 0,
+    val sendingNanos: Long = 0,
+    val bothNanos: Long = 0,
+    val processingNanos: Long = 0,
+)
+
 public data class WorkerSnapshot(
     val path: String,
     val status: Status,
@@ -19,6 +27,7 @@ public data class WorkerSnapshot(
     val received: Long,
     val emitted: Long,
     val pendingOperations: List<PendingOperation>,
+    val timing: WorkerTiming = WorkerTiming(),
 )
 
 // Children inherit the same worker and can operate on several ports concurrently.
@@ -27,6 +36,8 @@ internal class Worker(
     private val number: Int,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<Worker>
+
+    class Pending(val operation: Operation, val channel: String, val offsetNanos: Long)
 
     val path = "${stage.path}/worker-$number"
     @Volatile private var working = false
@@ -39,19 +50,44 @@ internal class Worker(
     private var lastProgressAt: Instant? = null
     private var received = 0L
     private var emitted = 0L
-    private val pending = mutableListOf<PendingOperation>()
+    private val pending = mutableListOf<Pending>()
+    private var sends = 0
+    private var startedNanos = 0L
+    private var since = 0L
+    private var receiving = 0L
+    private var sending = 0L
+    private var both = 0L
+    private var processing = 0L
+
+    // Charge the interval before changing pending operations, once even for concurrent children.
+    private fun account() {
+        val now = System.nanoTime()
+        val elapsed = now - since
+        since = now
+        when {
+            pending.isEmpty() -> processing += elapsed
+            sends == 0 -> receiving += elapsed
+            sends == pending.size -> sending += elapsed
+            else -> both += elapsed
+        }
+    }
 
     suspend fun execute(work: Work, report: ExecutionReport, parent: StageScope) {
         synchronized(this) {
             startedAt = Instant.now()
             status = Status.RUNNING
+            startedNanos = System.nanoTime()
+            since = startedNanos
+            working = true
         }
         val scope = WorkerScope(parent)
-        working = true
         try {
             report.runScope(stage.path, number) { work.block(scope) }
         } finally {
-            working = false
+            synchronized(this) {
+                account()
+                working = false
+            }
             scope.cleanup("${stage.cleanupPath}/worker:$number", report)
             val outcome = when {
                 currentCoroutineContext().isActive -> Status.COMPLETED
@@ -69,10 +105,15 @@ internal class Worker(
         if (status == Status.PENDING) status = Status.CANCELLED
     }
 
-    @Synchronized fun begin(operation: Operation, channel: String): PendingOperation =
-        PendingOperation(operation, channel, Instant.now()).also { pending.add(it) }
+    @Synchronized fun begin(operation: Operation, channel: String): Pending {
+        account()
+        if (operation == Operation.SEND) sends++
+        return Pending(operation, channel, since - startedNanos).also { pending.add(it) }
+    }
 
-    @Synchronized fun end(operation: PendingOperation, sentAt: Instant? = null) {
+    @Synchronized fun end(operation: Pending, sentAt: Instant? = null) {
+        account()
+        if (operation.operation == Operation.SEND) sends--
         pending.remove(operation)
         if (sentAt != null) {
             emitted++
@@ -89,7 +130,15 @@ internal class Worker(
         if (lastProgressAt == null || now > lastProgressAt) lastProgressAt = now
     }
 
-    @Synchronized fun snapshot() = WorkerSnapshot(
-        path, status, startedAt, finishedAt, lastProgressAt, received, emitted, pending.toList(),
-    )
+    @Synchronized fun snapshot(): WorkerSnapshot {
+        if (working) account()
+        // Only operations still pending at snapshot time need a wall-clock timestamp.
+        val operations = pending.map {
+            PendingOperation(it.operation, it.channel, checkNotNull(startedAt).plusNanos(it.offsetNanos))
+        }
+        return WorkerSnapshot(
+            path, status, startedAt, finishedAt, lastProgressAt, received, emitted, operations,
+            WorkerTiming(receiving, sending, both, processing),
+        )
+    }
 }

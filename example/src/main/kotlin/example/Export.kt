@@ -3,6 +3,7 @@ package example
 import kotlinx.coroutines.coroutineScope
 import strom.Batch
 import strom.DagExecution
+import strom.ExecutionRegistry
 import strom.Input
 import strom.Output
 import strom.Resource
@@ -30,9 +31,9 @@ class Export(
 ) {
     private val productFetcher = ProductFetcher(fetch)
 
-    suspend fun run(directory: Path, onStart: (DagExecution) -> Unit = {}) {
+    suspend fun run(directory: Path, registry: ExecutionRegistry? = null, onStart: (DagExecution) -> Unit = {}) {
         coroutineScope {
-            val execution = pipeline(directory).start(this)
+            val execution = pipeline(directory).start(this, registry)
             onStart(execution)
             val snapshot = execution.await()
             check(snapshot.cleanupFailures.count == 0L) { snapshot.cleanupFailures.toString() }

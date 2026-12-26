@@ -119,6 +119,7 @@ public sealed class CleanupScope(private val parent: CleanupScope?) {
         val context = CleanupContext(path, report, this)
         for (callback in stack.asReversed()) {
             var reported = false
+            val start = System.nanoTime()
             try {
                 withContext(NonCancellable) {
                     try {
@@ -131,6 +132,9 @@ public sealed class CleanupScope(private val parent: CleanupScope?) {
                 }
             } catch (failure: Throwable) {
                 if (!reported) report.recordCleanup(path, failure)
+            } finally {
+                report.cleanupNanos.addAndGet(System.nanoTime() - start)
+                report.callbacks.incrementAndGet()
             }
         }
         values = null

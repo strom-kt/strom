@@ -64,6 +64,16 @@ squares/generate → squares/numbers (capacity=16) → squares/square
 squares/square → squares/results (capacity=8) → squares/print
 ```
 
+On `main`, `println(squares.toMermaid())` prints a Mermaid flowchart. Paste it
+inside a `mermaid` code block on GitHub. Rectangles show stages and worker counts,
+rounded nodes show channels and capacities, and groups show nested DAGs.
+No monitor or JavaScript dependency is needed to generate the source.
+
+For programmatic inspection, `squares.topology.root` contains the stage tree and
+`squares.topology.channels` lists routes by full path. Each `dag()` declaration
+gets its own `squares.id`, even for identical names and wiring. Each run gets a
+fresh `snapshot.id` and shares the blueprint's `snapshot.topology`.
+
 `squares.run().format()` shows the final snapshot of one execution.
 
 Each lowercase `stage` block runs once during wiring. Connect ports with `from`
@@ -783,6 +793,31 @@ Take two snapshots of the same execution. Divide the change in a channel's
 For example, 120 more messages in 3 seconds means 40 messages per second.
 Each batch counts as one message. `capturedAt` is the wall-clock time when
 sampling finished. Use a positive interval and compare counters from the same run.
+
+For a single branch, use the stage's `receivedByChannel` or `emittedByChannel`
+with the full channel path. For example, `fetch.emittedByChannel["catalog/products"]`
+excludes products sent by `lookup`. Counts include all workers and start at zero
+for every declared port. `received` and `emitted` are the sums of those counts.
+
+## Where did the time go?
+
+`WorkerSnapshot.timing` splits elapsed time inside `work` into four disjoint
+parts: a receive pending, a send pending, both at once, or neither (processing).
+Concurrent operations of the same kind count once. Pending time includes channel
+and scheduling overhead, even for operations that don't suspend. Processing
+includes external I/O. A child coroutine may still be doing useful work while
+another has an operation pending. Sum durations across workers before computing
+stage percentages. Cleanup is outside these timings.
+
+`ChannelSnapshot.bufferTiming` estimates time empty, partially filled and full
+from changes in `estimatedDepth`, from channel startup until drained or cancelled.
+Concurrent transfers and iterator reservations can skew the estimate. A
+rendezvous channel has no buffer and reports `null`.
+
+`ExecutionSnapshot.cleanup` counts finished `onCleanup` and `onUndelivered`
+calls, including failed attempts. `totalNanos` adds their elapsed times, so
+parallel callbacks can total more than the duration of the run. See
+`cleanupFailures` for exceptions. These counters retain no per-item history.
 
 ## Where is a run stuck?
 

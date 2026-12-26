@@ -139,6 +139,11 @@ class WorkerSnapshotTest {
         testScheduler.runCurrent()
         val live = execution.snapshot()
         val producer = live.root.child("lookup").workerSnapshots.single()
+        assertTrue(producer.timing.sendingNanos > 0)
+        assertEquals(0L, producer.timing.receivingNanos)
+        assertTrue(assertNotNull(live.channel("misses").bufferTiming).fullNanos > 0)
+        assertTrue(assertNotNull(live.channel("hits").bufferTiming).emptyNanos > 0)
+        assertEquals(0L, live.channel("hits").bufferTiming?.fullNanos)
         assertEquals(1L, producer.emitted)
         assertEquals(1L, live.channel("misses").estimatedDepth)
         val send = producer.pendingOperations.single()
@@ -157,6 +162,36 @@ class WorkerSnapshotTest {
             assertTrue(worker.pendingOperations.isEmpty())
         }
         assertEquals(send, producer.pendingOperations.single())
+    }
+
+    @Test
+    fun `overlapping send and receive count once and stop at cancellation`() = runTest {
+        val execution = dag("pipeline") {
+            val a = channel<Int>("a", 0)
+            val b = channel<Int>("b", 0)
+            stage("source") { to(a); work { awaitCancellation() } }
+            stage("middle") {
+                val input = from(a)
+                val output = to(b)
+                work {
+                    coroutineScope {
+                        async { output.send(1) }
+                        for (item in input) Unit
+                    }
+                }
+            }
+            stage("sink") { from(b); work { awaitCancellation() } }
+        }.start(this)
+        testScheduler.runCurrent()
+        fun timing() = execution.snapshot().root.child("middle").workerSnapshots.single().timing
+        val before = timing()
+        val after = timing()
+        assertTrue(after.bothNanos > before.bothNanos)
+        assertEquals(before, after.copy(bothNanos = before.bothNanos))
+        assertNull(execution.snapshot().channel("a").bufferTiming)
+        execution.cancel()
+        assertFailsWith<CancellationException> { execution.await() }
+        assertEquals(timing(), timing())
     }
 
     @Test

@@ -20,6 +20,11 @@ Strom runs the graph in your Kotlin coroutine scope. You can [choose a dispatche
 for a whole DAG or a single stage. Execution snapshots help you find bottlenecks
 without a separate execution engine or monitoring backend.
 
+On `main`, `pipeline.toMermaid()` generates a flowchart without running the DAG.
+The optional [Strom Monitor](strom-monitor/README.md) shows the same graph with
+live throughput. Select a stage or channel for worker counts or queue depths.
+Both features are in development for 0.4.0.
+
 ## Execution guarantees
 
 - `dag()` wires and [validates the graph](strom-core/README.md#what-does-strom-check-before-execution) synchronously, once. `pipeline.format()` shows the topology without starting a run.
@@ -320,5 +325,6 @@ Your registry controls export timing.
 
 - [strom-core](strom-core/README.md): resource ownership, failure handling and diagnosing stalled workers.
 - [strom-micrometer](strom-micrometer/README.md): meter names, aggregation and shutdown.
+- [strom-monitor](strom-monitor/README.md): open the printed Execution URL to follow the export. The dashboard stays available for three minutes after success to inspect throughput and bottlenecks.
 - [Catalog pipeline](example/src/main/kotlin/example/Export.kt) and [runnable example](example/src/main/kotlin/example/Main.kt): run `./gradlew :example:run --args="2 1"` on JDK 17 for two fetch workers and one uploader. Open the printed `/snapshot` URL while the export runs. Look for `catalog/files` at `depth=2/2` with pending sends as the uploader falls behind.
 - [Building and releasing](RELEASING.md) · [MIT license](LICENSE)

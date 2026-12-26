@@ -101,6 +101,9 @@ class OwnershipTest {
         assertEquals("export/catalog/fetch", snapshot.root.child("catalog").child("fetch").path)
         val paths = listOf("dag:export/dag:catalog/stage:fetch", "dag:export/dag:catalog/channel:fetch")
         assertEquals(paths, snapshot.cleanupFailures.entries.map { it.path })
+        assertEquals(1L, snapshot.cleanup.callbacks)
+        assertEquals(1L, snapshot.cleanup.undelivered)
+        assertTrue(snapshot.cleanup.totalNanos > 0)
         assertTrue(paths.all { it in snapshot.format() })
     }
 

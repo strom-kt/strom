@@ -13,8 +13,40 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 
 class BlueprintTest {
+    @Test
+    fun `topology distinguishes same-name declarations and same-path stages and channels`() = runTest {
+        fun declare() = dag("export") {
+            val rowsChannel = channel<Int>("rows", capacity = 0)
+            dag("nested") {
+                stage("read \"data\"\nend") {
+                    to(rowsChannel)
+                    work {}
+                }
+            }
+            stage("rows") {
+                from(rowsChannel)
+                work {}
+            }
+        }
+        val pipeline = declare()
+        val other = declare()
+        assertNotEquals(pipeline.id, other.id)
+        assertEquals(pipeline.id, pipeline.run().topology.id)
+        assertSame(pipeline.topology, pipeline.run().topology)
+        val route = pipeline.topology.channels.single()
+        assertEquals(listOf("export/nested/read \"data\"\nend"), route.producers)
+        assertEquals(listOf("export/rows"), route.consumers)
+        val diagram = pipeline.toMermaid()
+        assertEquals(diagram, other.toMermaid())
+        assertContains(diagram, "read #34;data#34; end")
+        assertContains(diagram, "s0 --> c0")
+        assertContains(diagram, "c0 --> s1")
+    }
+
     @Test
     fun `a sibling resource error identifies the declaration and the reader`() = runTest {
         val pipeline = dag("export") {
@@ -77,7 +109,44 @@ class BlueprintTest {
         assertEquals(1, declarations)
         assertEquals((1..runs).associateWith { 17 }, totals)
         assertEquals(List(runs) { 17L }, results.map { it.channel("rows").received })
+        assertEquals(List(runs) { 17L }, results.map { it.root.child("write").receivedByChannel["export/rows"] })
         assertEquals(topology, pipeline.format())
+    }
+
+    @Test
+    fun `port counts distinguish producers sharing channels and sum across workers`() = runTest {
+        val pipeline = dag("export") {
+            val rows = channel<Int>("rows", capacity = 8)
+            val errors = channel<Int>("errors", capacity = 8)
+            stage("fetch", workers = 2) {
+                val rejected = to(errors)
+                val accepted = to(rows)
+                work {
+                    accepted.send(1)
+                    accepted.send(2)
+                    rejected.send(3)
+                }
+            }
+            stage("lookup") {
+                val hits = to(rows)
+                to(errors)
+                work { hits.send(4) }
+            }
+            stage("write") {
+                val rejected = from(errors)
+                val accepted = from(rows)
+                work {
+                    for (row in accepted) Unit
+                    for (error in rejected) Unit
+                }
+            }
+        }
+        val root = pipeline.run().root
+        assertEquals(mapOf("export/rows" to 4L, "export/errors" to 2L), root.child("fetch").emittedByChannel)
+        assertEquals(6L, root.child("fetch").emitted)
+        assertEquals(mapOf("export/rows" to 1L, "export/errors" to 0L), root.child("lookup").emittedByChannel)
+        assertEquals(mapOf("export/rows" to 5L, "export/errors" to 2L), root.child("write").receivedByChannel)
+        assertEquals(7L, root.child("write").received)
     }
 
     @Test

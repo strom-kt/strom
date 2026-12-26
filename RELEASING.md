@@ -1,7 +1,7 @@
 # Releasing Strom
 
-Release `io.github.strom-kt:strom-core` and `io.github.strom-kt:strom-micrometer`
-together. The example stays local. A release tag stages both libraries for
+Release `strom-core`, `strom-micrometer` and `strom-monitor` together under
+`io.github.strom-kt`. The example stays local. A release tag stages all three libraries for
 review in the [Central Portal](https://central.sonatype.com/publishing/deployments).
 Publishing requires a separate confirmation there.
 
@@ -24,14 +24,14 @@ Publishing requires a separate confirmation there.
 ## Release checklist
 
 1. Run `./gradlew build publishAllPublicationsToPreviewRepository` on JDK 17.
-   Inspect the snapshot under `build/preview/io/github/strom-kt/`. Check both
+   Inspect the snapshot under `build/preview/io/github/strom-kt/`. Check all three
    libraries' POMs, JARs, sources and documentation. This task never uploads.
 2. Confirm the sources can be distributed publicly. Tag the reviewed commit
    `vMAJOR.MINOR.PATCH` (for example, `v0.1.0`) and push that tag. The workflow
-   tests the commit, then uses the tag without `v` as `releaseVersion` for both
+   tests the commit, then uses the tag without `v` as `releaseVersion` for all three
    libraries. Only the staging job needs the environment secrets.
-3. Wait for Central validation. Confirm both coordinates and the dependency from
-   Micrometer to the same version of core. Drop the deployment if anything is
+3. Wait for Central validation. Confirm all coordinates and the dependencies from
+   Micrometer and Monitor to the same version of core. Drop the deployment if anything is
    wrong. Click **Publish** only when ready: released versions are immutable.
 4. Verify the released artifacts resolve from Maven Central and update the
    development snapshot version in `build.gradle.kts`.

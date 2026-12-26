@@ -47,19 +47,19 @@ public class Connection<T> internal constructor(
         return worker
     }
 
-    internal fun output(node: NodePlan) = Output<T> { value ->
+    internal fun output(node: NodePlan, port: Int) = Output<T> { value ->
         val worker = requireWorker(node)
-        worker.stage.queue(this).send(worker, value)
+        worker.stage.queue(this).send(worker, port, value)
     }
 
-    internal fun input(node: NodePlan) = Input<T> {
+    internal fun input(node: NodePlan, port: Int) = Input<T> {
         // iterator() is synchronous. Bind to the active execution on the first hasNext().
         object : ChannelIterator<T> {
             private var cursor: Queue<T>.Cursor? = null
 
             override suspend fun hasNext(): Boolean {
                 val worker = requireWorker(node)
-                val current = cursor ?: worker.stage.queue(this@Connection).Cursor().also { cursor = it }
+                val current = cursor ?: worker.stage.queue(this@Connection).Cursor(port).also { cursor = it }
                 return current.hasNext(worker)
             }
 
@@ -85,9 +85,64 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
     private val lastSentAt = AtomicReference<Instant?>()
     private val lastReceivedAt = AtomicReference<Instant?>()
     @Volatile private var status = ChannelStatus.OPEN
+    private val buffer = if (connection.capacity > 0) BufferClock() else null
+
+    private enum class Fill { EMPTY, PARTIAL, FULL, STOPPED }
+
+    private inner class BufferClock {
+        @Volatile private var fill: Fill? = Fill.STOPPED
+        private var since = 0L
+        private var empty = 0L
+        private var partial = 0L
+        private var full = 0L
+
+        @Synchronized fun start() {
+            since = System.nanoTime()
+            fill = Fill.EMPTY
+        }
+
+        private fun current(): Fill {
+            val remaining = outstanding.get()
+            if (status == ChannelStatus.CANCELLED || (status == ChannelStatus.DRAINING && remaining == 0L)) return Fill.STOPPED
+            val depth = remaining - pendingSends.get()
+            return when {
+                depth <= 0 -> Fill.EMPTY
+                depth >= connection.capacity -> Fill.FULL
+                else -> Fill.PARTIAL
+            }
+        }
+
+        fun update() {
+            if (fill != current()) account()
+        }
+
+        @Synchronized private fun account() {
+            val previous = checkNotNull(fill)
+            if (previous == Fill.STOPPED) return
+            // Racing updates must recheck under the lock until we publish the new depth bucket.
+            fill = null
+            val next = current()
+            val now = System.nanoTime()
+            val elapsed = now - since
+            when (previous) {
+                Fill.EMPTY -> empty += elapsed
+                Fill.PARTIAL -> partial += elapsed
+                Fill.FULL -> full += elapsed
+                Fill.STOPPED -> Unit
+            }
+            since = now
+            fill = next
+        }
+
+        @Synchronized fun snapshot(): BufferTiming {
+            account()
+            return BufferTiming(empty, partial, full)
+        }
+    }
 
     private fun discard(value: T) {
         outstanding.decrementAndGet()
+        buffer?.update()
         val queue = discarded ?: return
         // Kotlin's undelivered-element hook cannot suspend, even during channel cancellation.
         pendingCleanup.incrementAndGet()
@@ -99,6 +154,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
     }
 
     internal fun startCleanup(scope: CoroutineScope, dag: DagScope) {
+        buffer?.start()
         val queue = discarded ?: return
         val release = checkNotNull(connection.onUndelivered)
         val cleanup = CleanupContext(connection.cleanupPath, report, dag, deferFatal = true)
@@ -107,11 +163,14 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) {
                     for (value in queue) {
+                        val start = System.nanoTime()
                         try {
                             cleanup.attempt {
                                 coroutineScope { cleanup.release(value) }
                             }
                         } finally {
+                            report.cleanupNanos.addAndGet(System.nanoTime() - start)
+                            report.undelivered.incrementAndGet()
                             pendingCleanup.decrementAndGet()
                         }
                     }
@@ -124,7 +183,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         discarded?.close()
     }
 
-    suspend fun send(worker: Worker, value: T) {
+    suspend fun send(worker: Worker, port: Int, value: T) {
         val node = worker.stage
         // Register before checking consumers so a racing last exit cannot miss a blocked send.
         outstanding.incrementAndGet()
@@ -145,17 +204,18 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         try {
             channel.send(value)
             sent.incrementAndGet()
-            node.emitted.incrementAndGet()
+            node.emitted.incrementAndGet(port)
             sentAt = Instant.now()
             lastSentAt.advanceTo(sentAt)
             node.lastProgressAt.advanceTo(sentAt)
         } finally {
             worker.end(pending, sentAt)
             pendingSends.decrementAndGet()
+            buffer?.update()
         }
     }
 
-    inner class Cursor {
+    inner class Cursor(private val port: Int) {
         private val iterator = channel.iterator()
         private var owner: Worker? = null
 
@@ -183,8 +243,9 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
             val value = iterator.next()
             reservations.remove(iterator)
             outstanding.decrementAndGet()
+            buffer?.update()
             received.incrementAndGet()
-            node.received.incrementAndGet()
+            node.received.incrementAndGet(port)
             val now = Instant.now()
             lastReceivedAt.advanceTo(now)
             node.lastProgressAt.advanceTo(now)
@@ -204,12 +265,14 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         if (finishedProducers.incrementAndGet() == connection.producers.size) {
             channel.close()
             status = ChannelStatus.DRAINING
+            buffer?.update()
         }
     }
 
     internal fun cancel() {
         if (status == ChannelStatus.DRAINING && outstanding.get() == 0L) return
         status = ChannelStatus.CANCELLED
+        buffer?.update()
         try {
             channel.cancel()
             reservations.forEach { discard(it.next()) }
@@ -226,7 +289,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
             path, connection.capacity, connection.producers.map { it.path }, connection.consumers.map { it.path },
             sent.get(), received.get(), pendingSends.get(), pendingReceives.get(),
             if (state == ChannelStatus.DRAINING && remaining == 0L) ChannelStatus.CLOSED else state,
-            remaining, lastSentAt.get(), lastReceivedAt.get(), pendingCleanup.get(),
+            remaining, lastSentAt.get(), lastReceivedAt.get(), pendingCleanup.get(), buffer?.snapshot(),
         )
     }
 }

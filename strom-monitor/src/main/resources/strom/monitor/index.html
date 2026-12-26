@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strom Monitor</title>
+  <link rel="stylesheet" href="/monitor.css">
+  <script defer src="/mermaid.min.js"></script>
+  <script defer src="/monitor.js"></script>
+</head>
+<body>
+  <header><nav>
+    <strong>Strom</strong>
+    <a href="/executions">Executions</a><a href="/blueprints">Blueprints</a>
+    <small id="connection" role="status">Connecting</small>
+  </nav></header>
+  <main>
+    <div id="heading"></div>
+    <div id="errors" role="alert"></div>
+    <div id="cleanup" hidden></div>
+    <div id="diagram" hidden>
+      <section>
+        <div id="views" role="group" aria-label="Execution diagram" hidden>
+          <button aria-pressed="true">Status</button>
+          <button aria-pressed="false">Throughput</button>
+          <button aria-pressed="false">Bottlenecks</button>
+        </div>
+        <div id="legend"></div>
+        <div id="graph"></div>
+      </section>
+      <aside>
+        <section id="inspector"></section>
+        <details><summary>Mermaid source</summary><pre></pre></details>
+      </aside>
+    </div>
+    <div id="listing">
+      <div class="tools">
+        <input type="search" placeholder="Filter by name or ID" aria-label="Filter by name or ID">
+        <label><input type="checkbox"> Include finished</label>
+      </div>
+      <section id="table"></section>
+    </div>
+  </main>
+</body>
+</html>

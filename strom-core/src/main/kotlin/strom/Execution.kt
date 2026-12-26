@@ -18,10 +18,12 @@ import java.time.Instant
 import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 
 public class DagExecution internal constructor(
+    public val topology: DagTopology,
     private val root: Node,
     private val channels: List<Queue<*>>,
     private val job: Deferred<ExecutionSnapshot>,
@@ -29,7 +31,8 @@ public class DagExecution internal constructor(
     private val notified: Deferred<Unit>?,
 ) {
     public val id: UUID = report.id
-    internal val finalSnapshot: ExecutionSnapshot by lazy { snapshot() }
+    private val result = lazy { capture(isFinal = true) }
+    internal val finalSnapshot: ExecutionSnapshot by result
 
     /**
      * Returns the final snapshot on success. If the execution fails and cancels the caller,
@@ -42,12 +45,17 @@ public class DagExecution internal constructor(
         return job.await()
     }
     public fun cancel(): Unit = job.cancel()
-    public fun snapshot(): ExecutionSnapshot = ExecutionSnapshot(
+    public fun snapshot(): ExecutionSnapshot = if (result.isInitialized()) finalSnapshot else capture(isFinal = false)
+
+    private fun capture(isFinal: Boolean): ExecutionSnapshot = ExecutionSnapshot(
         id = id,
+        topology = topology,
+        isFinal = isFinal,
         root = root.snapshot(),
         channels = channels.map { it.snapshot() },
         firstFailure = report.firstFailure.get(),
         cleanupFailures = report.cleanupFailures.get(),
+        cleanup = CleanupStats(report.callbacks.get(), report.undelivered.get(), report.cleanupNanos.get()),
         capturedAt = Instant.now(),
     )
 }
@@ -60,16 +68,23 @@ public class DagExecutionException internal constructor(
 
 public data class ExecutionSnapshot(
     val id: UUID,
+    val topology: DagTopology,
     val root: NodeSnapshot,
     val channels: List<ChannelSnapshot>,
     val firstFailure: Failure?,
     val capturedAt: Instant,
     val cleanupFailures: CleanupFailures = CleanupFailures(),
+    val cleanup: CleanupStats = CleanupStats(),
+    /** Only true for the settled outcome. A live sample can observe a terminal root while sampling children. */
+    val isFinal: Boolean = false,
 ) {
     /** Looks up a channel by [path] relative to the DAG root, for example `resolve/misses`. */
     public fun channel(path: String): ChannelSnapshot = channels.firstOrNull { it.path == "${root.path}/$path" }
         ?: throw NoSuchElementException("No channel at ${root.path}/$path")
 }
+
+/** Completed callback attempts, including failures. Durations add across concurrent callbacks. */
+public data class CleanupStats(val callbacks: Long = 0, val undelivered: Long = 0, val totalNanos: Long = 0)
 
 /** [count] includes all ordinary exceptions. [entries] holds the first ten, in recording order. */
 public data class CleanupFailures(
@@ -110,6 +125,9 @@ internal class ExecutionReport {
     val id: UUID = UUID.randomUUID()
     val firstFailure = AtomicReference<Failure?>(null)
     val cleanupFailures = AtomicReference(CleanupFailures())
+    val callbacks = AtomicLong()
+    val undelivered = AtomicLong()
+    val cleanupNanos = AtomicLong()
     private val failures = mutableListOf<Throwable>()
     private val failedPaths = mutableSetOf<String>()
     private val deferredErrors = mutableListOf<Error>()
@@ -245,11 +263,18 @@ public data class NodeSnapshot(
     val children: List<NodeSnapshot>,
     val lastProgressAt: Instant?,
     val workerSnapshots: List<WorkerSnapshot> = emptyList(),
+    /** Messages taken by this stage across all workers, keyed by full input channel path. */
+    val receivedByChannel: Map<String, Long> = emptyMap(),
+    /** Successful sends by this stage across all workers, keyed by full output channel path. */
+    val emittedByChannel: Map<String, Long> = emptyMap(),
 ) {
     /** Looks up one immediate child by [name]. Chain calls for nested stages: `child("resolve").child("fetch")`. */
     public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path == "$path/$name" }
         ?: throw NoSuchElementException("No stage or DAG at $path/$name")
 }
+
+/** Time by estimated buffer depth, from DAG channel startup until drained or cancelled. */
+public data class BufferTiming(val emptyNanos: Long, val partialNanos: Long, val fullNanos: Long)
 
 public data class ChannelSnapshot(
     val path: String,
@@ -266,6 +291,8 @@ public data class ChannelSnapshot(
     val lastReceivedAt: Instant?,
     /** Discarded items queued for or currently running `onUndelivered`. */
     val pendingCleanup: Long = 0,
+    /** Rendezvous channels have no buffer. */
+    val bufferTiming: BufferTiming? = null,
 ) {
     /** Exclude pending sends and items discarded after a successful send. */
     public val estimatedDepth: Long get() = (outstanding - pendingSends).coerceIn(0L, capacity.toLong())
@@ -290,8 +317,9 @@ internal class NodePlan(
     val children = mutableListOf<NodePlan>()
     val resources = mutableListOf<Resource<*>>()
     val localChannels = mutableListOf<Connection<*>>()
-    val inputs = mutableSetOf<Connection<*>>()
-    val outputs = mutableSetOf<Connection<*>>()
+    // Declaration order assigns each port its index in the execution's counter array.
+    val inputs = linkedSetOf<Connection<*>>()
+    val outputs = linkedSetOf<Connection<*>>()
     var operation: Stage? = null
     private var wiring = true
 
@@ -316,8 +344,8 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
     val cleanupPath = plan.cleanupPath
     private val children = plan.children.map { Node(it, queues) }
     private val localChannels = plan.localChannels.map { queues[it.index] }
-    val received = AtomicLong()
-    val emitted = AtomicLong()
+    val received = AtomicLongArray(plan.inputs.size)
+    val emitted = AtomicLongArray(plan.outputs.size)
     val lastProgressAt = AtomicReference<Instant?>()
     private val invocations = List(plan.workers) { Worker(this, it + 1) }
     @Volatile private var status = Status.PENDING
@@ -410,13 +438,19 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
         children.forEach { it.cancelPending() }
     }
 
+    private fun counts(ports: Set<Connection<*>>, counters: AtomicLongArray): Map<String, Long> = buildMap(ports.size) {
+        ports.forEachIndexed { index, channel -> put(channel.path, counters.get(index)) }
+    }
+
     fun snapshot(): NodeSnapshot {
         val nested = children.map { it.snapshot() }
         val snapshots = invocations.map { it.snapshot() }
         val progress = if (nested.isEmpty()) lastProgressAt.get() else nested.mapNotNull { it.lastProgressAt }.maxOrNull()
+        val inputs = counts(plan.inputs, received)
+        val outputs = counts(plan.outputs, emitted)
         return NodeSnapshot(
             path, status, startedAt, finishedAt, plan.workers, snapshots.count { it.status == Status.RUNNING },
-            received.get(), emitted.get(), nested, progress, snapshots,
+            inputs.values.sum(), outputs.values.sum(), nested, progress, snapshots, inputs, outputs,
         )
     }
 }

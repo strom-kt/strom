@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import strom.DagExecution
+import strom.ExecutionRegistry
 import strom.NodeSnapshot
+import strom.monitor.StromMonitor
 import java.net.InetSocketAddress
 import kotlin.io.path.Path
 import kotlin.io.path.copyTo
@@ -15,6 +17,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.writeLines
+import kotlin.time.Duration.Companion.minutes
 
 fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
     require(args.size <= 2) {
@@ -22,18 +25,19 @@ fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
     }
     val directory = createTempDirectory(Path("build").createDirectories(), "catalog-")
     val uploads = directory.resolve("uploads").createDirectory()
-    val inputs = (1..160).chunked(80).mapIndexed { index, ids ->
+    val productIds = 1..1000
+    val inputs = productIds.chunked(100).mapIndexed { index, ids ->
         directory.resolve("input-$index.txt").apply {
             writeLines(ids.map(Int::toString) + "invalid")
         }
     }
     val export = Export(
         inputs,
-        cache = (2..160 step 2).associateWith {
+        cache = productIds.filter { it % 2 == 0 }.associateWith {
             "Product $it"
         },
         fetch = { ids ->
-            delay(800)
+            delay(1000)
             ids.filter {
                 it % 13 != 0
             }.associateWith {
@@ -41,22 +45,29 @@ fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
             }
         },
         upload = { file ->
-            delay(1000)
+            delay(1250)
             file.copyTo(uploads.resolve(file.name))
         },
         fetchWorkers = args.getOrNull(0)?.toInt() ?: 2,
         uploadWorkers = args.getOrNull(1)?.toInt() ?: 2,
     )
     println("Export directory: ${directory.toAbsolutePath()}")
-    var monitor: Monitor? = null
-    try {
-        export.run(directory) { run ->
-            monitor = Monitor(run)
-            println("Live snapshot: ${monitor.url}")
+    val registry = ExecutionRegistry()
+    StromMonitor(registry).use { dashboard ->
+        println("Strom Monitor: ${dashboard.url}")
+        var monitor: Monitor? = null
+        try {
+            export.run(directory, registry) { run ->
+                monitor = Monitor(run)
+                println("Execution: ${dashboard.url}executions/${run.id}")
+                println("Live snapshot: ${monitor.url}")
+            }
+            println("Uploaded ${uploads.listDirectoryEntries().size} files")
+        } finally {
+            monitor?.close()
         }
-        println("Uploaded ${uploads.listDirectoryEntries().size} files")
-    } finally {
-        monitor?.close()
+        println("Inspect the finished execution for 3 minutes, or press Ctrl+C to exit.")
+        delay(3.minutes)
     }
 }
 
