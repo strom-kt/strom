@@ -72,8 +72,8 @@ the registry alone.
   successes, failures and cancellations. Select a name or ID for the execution
   diagram, or **View blueprint** for the static configuration. The
   browser refreshes every two seconds until it receives the final snapshot.
-  If a request times out after ten seconds, the browser retries. Short runs may
-  finish between refreshes.
+  If a request times out after ten seconds, the browser retries. Connection
+  notices leave the last snapshot's execution and cleanup errors visible.
 - **Blueprints** groups runs by declaration ID, even when names match. Select a
   name for the static diagram, Mermaid source and all its registered runs.
 - Select a stage to inspect workers and pending operations. Select a channel for
@@ -90,7 +90,8 @@ Execution diagrams show how many messages per second each stage receives (`in`)
 and emits (`out`) across all workers and ports. A batch counts as one message,
 so a stage grouping 20 items at a time might show `100 in · 5 out`. Once a
 stage finishes, its label shows only its name. Select it to see counts and
-rates for each input and output.
+rates for each input and output. If the stage finished without transferring
+anything, the inspector shows when it finished instead of a last transfer time.
 
 Each running worker shows the time since its last transfer or, before its first
 transfer, the time since it started. Compare workers in the same stage: one may
@@ -101,8 +102,10 @@ Channels show their receive rate until they close and drain. Select a channel
 to compare send and receive rates, even after it closes.
 
 The first and final snapshots show averages over the run so far. Between them,
-the monitor divides counter changes by the time between snapshots. `—` means
-there is no measurable interval. `0` means no transfers during the interval.
+the monitor divides counter changes by the time between snapshots. After four
+seconds without an update, live rates and dots disappear. They return when two
+consecutive snapshots are at most four seconds apart. `—` means there is no
+usable interval. `0` means no transfers during the interval.
 Blueprint diagrams keep the configured worker counts and channel capacities.
 
 Moving dots indicate recent transfers, not individual messages. Higher rates
@@ -150,4 +153,5 @@ to remove a temporary file. The two paths identify where each error occurred.
 
 The monitor keeps no separate history. A blueprint appears with its first
 registered run and disappears when the registry no longer holds any of its runs.
-By default the registry retains up to 1,000 finished runs for up to ten minutes.
+By default the registry keeps the latest 1,000 finished runs in memory for up
+to seven days. Restarting the application clears that history.

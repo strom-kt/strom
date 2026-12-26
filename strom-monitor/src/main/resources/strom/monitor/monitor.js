@@ -2,9 +2,14 @@ const $ = selector => document.querySelector(selector)
 const search = $('input[type=search]')
 const finished = $('input[type=checkbox]')
 const refreshMs = 2000
+const staleMs = 2 * refreshMs
 const text = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 const short = id => `<code title="${id}">${id.slice(0, 8)}</code>`
-const time = stamp => stamp ? new Date(stamp).toLocaleTimeString() : 'Pending'
+function time(stamp) {
+  if (!stamp) return 'Pending'
+  const date = new Date(stamp)
+  return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString() : date.toLocaleString()
+}
 const active = run => ['RUNNING', 'PENDING'].includes(run.status)
 const badge = (state, label = state[0] + state.slice(1).toLowerCase()) =>
   `<span class="badge" data-state="${state}">${label}</span>`
@@ -61,11 +66,14 @@ function rate(value) {
   return value.toLocaleString('en-US', { maximumFractionDigits: 1 })
 }
 
-function throughput(run, previous) {
+function throughput(run, previous, expired = false) {
   const recent = !run.isFinal && previous?.id === run.id
   const start = recent ? previous.capturedAt : run.root.startedAt
-  const seconds = (Date.parse(run.root.finishedAt || run.capturedAt) - Date.parse(start)) / 1000
-  $('#interval').textContent = recent ? 'Latest interval · msg/s' : 'Run average · msg/s'
+  const end = recent ? run.capturedAt : run.root.finishedAt || run.capturedAt
+  const ms = Date.parse(end) - Date.parse(start)
+  const stale = expired || (recent && ms > staleMs)
+  const seconds = stale ? 0 : ms / 1000
+  $('#interval').textContent = stale ? 'Live rates unavailable' : recent ? 'Latest interval · msg/s' : 'Run average · msg/s'
   // The blueprint fixes the order of both lists across snapshots.
   const before = recent ? [...stages(previous.root), ...previous.channels] : []
   return [...stages(run.root), ...run.channels].map((item, i) => {
@@ -127,7 +135,10 @@ function inspect(item, live, bottlenecks) {
     rows.push(['Status', item.status], ['Received', item.received], ['Receive rate (msg/s)', rate(item.receiveRate)],
       [item.workers ? 'Emit rate (msg/s)' : 'Send rate (msg/s)', rate(item.sendRate)])
     if (item.workers) {
-      rows.push(['Active workers', item.activeWorkers], ['Emitted', item.emitted], ['Last progress', time(item.lastProgressAt)])
+      rows.push(['Active workers', item.activeWorkers], ['Emitted', item.emitted])
+      if (item.lastProgressAt) rows.push(['Last progress', time(item.lastProgressAt)])
+      else if (item.finishedAt) rows.push(['Finished', time(item.finishedAt)])
+      else rows.push(['Last progress', 'No transfers'])
       for (const [label, counts, rates] of [['Input', item.receivedByChannel, item.inputRates], ['Output', item.emittedByChannel, item.outputRates]]) {
         for (const [path, count] of Object.entries(counts)) {
           rows.push([label, `${path} · ${count} · ${rates[path] == null ? '—' : rate(rates[path]) + '/s'}`])
@@ -267,12 +278,12 @@ async function diagram(blueprint, live) {
           if (main) metrics.push(`${main.share} ${main.label.toLowerCase()}`)
           else if (item.capacity === 0) metrics.push('rendezvous')
         } else if (item.workers) {
-          if (active(item) || view === 'Throughput') {
+          if (item.receiveRate != null && (active(item) || view === 'Throughput')) {
             if (Object.keys(item.inputRates).length) metrics.push(`${rate(item.receiveRate)} in`)
             if (Object.keys(item.outputRates).length) metrics.push(`${rate(item.sendRate)} out`)
           }
-        } else if (view === 'Throughput' || item.status === 'OPEN' || item.status === 'DRAINING') {
-          metrics.push(item.receiveRate == null ? '—' : `${rate(item.receiveRate)}/s`)
+        } else if (item.receiveRate != null && (view === 'Throughput' || item.status === 'OPEN' || item.status === 'DRAINING')) {
+          metrics.push(`${rate(item.receiveRate)}/s`)
         }
         parts[parts.length - 2].textContent = metrics.length ? ' ·' : ''
         last.textContent = metrics.length ? ` ${metrics.join(' · ')}` : ''
@@ -313,10 +324,15 @@ async function diagram(blueprint, live) {
         const rates = sending ? items[stage].outputRates : items[stage].inputRates
         animateEdge(arrow, rates[queue.path])
       }
-      // Don't keep showing activity if polling stalls or the server goes away.
-      staleTimer = setTimeout(stopActivity, 2 * refreshMs)
     } else {
       stopActivity()
+    }
+    if (snapshot && !snapshot.isFinal) {
+      staleTimer = setTimeout(() => {
+        stopActivity()
+        items = throughput(snapshot, null, true)
+        paint()
+      }, staleMs)
     }
     previous = snapshot
   }
@@ -373,7 +389,7 @@ function navigate() {
         draw = await diagram(blueprint, !!live)
         if (!live) $('#heading').innerHTML = `<small>Blueprint · ${short(blueprint.topology.id)}</small><h1>${text(blueprint.topology.name)}</h1>`
       }
-      $('#errors').replaceChildren()
+      $('#notice').textContent = ''
       if (live) {
         $('#heading').innerHTML = `<small>Execution · ${short(run.id)} · ${duration({...run.root, capturedAt:run.capturedAt})} · <a href="/blueprints/${run.topology.id}">View blueprint</a></small>
           <h1>${text(run.topology.name)} ${badge(run.root.status)}</h1>`
@@ -384,7 +400,7 @@ function navigate() {
       if (run?.isFinal) return
     } catch (error) {
       $('#connection').textContent = 'Updates paused'
-      $('#errors').textContent = error.name === 'TimeoutError' ? 'Monitor request timed out. Retrying…' : error.message
+      $('#notice').textContent = error.name === 'TimeoutError' ? 'Monitor request timed out. Retrying…' : error.message
       if (error.message === 'No longer in the registry') return
     }
     setTimeout(poll, refreshMs)

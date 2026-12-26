@@ -901,7 +901,8 @@ timestamps and cleanup failures without sampling workers or channels. Check
 
 For full details, `runningSnapshots()` samples the runs present when the query
 starts; they can finish while it samples them.
-`ExecutionRegistry()` retains up to 1,000 final snapshots for up to 10 minutes.
+`ExecutionRegistry()` keeps the latest 1,000 final snapshots in memory for up
+to seven days. Restarting the application clears the history.
 Pass `retention = Duration.ZERO` to disable history. `finishedSnapshots()`
 returns final snapshots oldest first, up to the time or count limit. Expiration
 is lazy on completion or history lookup. `snapshot(id)` checks both sets and

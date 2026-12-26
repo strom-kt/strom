@@ -13,6 +13,7 @@ nav a[aria-current] { color: white; border-color: #56debd }
 #connection { margin-left: auto; color: #c0e9df }
 main { padding-bottom: 32px; overflow-wrap: anywhere }
 #heading { margin: 28px 0 18px }
+#notice:not(:empty) { margin-bottom: 12px; color: #844500 }
 h1, h2 { margin: 0; letter-spacing: -.035em }
 h1 { font-size: 28px }
 h2 { font-size: 21px; margin-bottom: 12px }

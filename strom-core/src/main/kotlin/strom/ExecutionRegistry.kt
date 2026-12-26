@@ -3,7 +3,7 @@ package strom
 import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.days
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -29,7 +29,7 @@ public class ExecutionRegistry internal constructor(
     private val maxRetainedExecutions: Int,
     private val clock: TimeSource,
 ) {
-    public constructor(retention: Duration = 10.minutes, maxRetainedExecutions: Int = 1000) :
+    public constructor(retention: Duration = 7.days, maxRetainedExecutions: Int = 1000) :
         this(retention, maxRetainedExecutions, TimeSource.Monotonic)
 
     init {
