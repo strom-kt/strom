@@ -115,7 +115,8 @@ class Export(
             for (line in lines) {
                 val id = line.text.toIntOrNull()
                 if (id == null || id <= 0) {
-                    errors.send("${line.source} parse: invalid ID ${line.text}")
+                    val error = "${line.source} parse: invalid ID ${line.text}"
+                    errors.send(error)
                 } else {
                     requests.send(Request(line.source, id))
                 }
@@ -183,9 +184,11 @@ class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>)
                 for (request in batch) {
                     val name = names[request.id]
                     if (name == null) {
-                        errors.send("${request.source} fetch: unknown ID ${request.id}")
+                        val error = "${request.source} fetch: unknown ID ${request.id}"
+                        errors.send(error)
                     } else {
-                        products.send(Product(request.id, name))
+                        val product = Product(request.id, name)
+                        products.send(product)
                     }
                 }
             }

@@ -174,7 +174,8 @@ val export = dag("export", dispatcher = Dispatchers.Default) {
         val scores = to(scoresChannel)
         work {
             for (product in products) {
-                scores.send(computeScore(product))
+                val score = computeScore(product)
+                scores.send(score)
             }
         }
     }
@@ -283,9 +284,11 @@ class ProductFetcher(private val fetch: suspend (List<Int>) -> Map<Int, String>)
                 for (request in batch) {
                     val name = names[request.id]
                     if (name == null) {
-                        errors.send("${request.source} fetch: unknown ID ${request.id}")
+                        val error = "${request.source} fetch: unknown ID ${request.id}"
+                        errors.send(error)
                     } else {
-                        products.send(Product(request.id, name))
+                        val product = Product(request.id, name)
+                        products.send(product)
                     }
                 }
             }
