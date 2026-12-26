@@ -11,9 +11,6 @@ the wait so you can run the example offline.
 
 ```kotlin
 import kotlinx.coroutines.delay
-import strom.Input
-import strom.Output
-import strom.Stage
 import strom.dag
 import strom.format
 
@@ -22,15 +19,9 @@ class ProductClient {
         delay(50)
         return "Product $id"
     }
-
-    fun fetchNames(ids: Input<Int>, names: Output<String>) = Stage {
-        work {
-            for (id in ids) {
-                names.send(fetchName(id))
-            }
-        }
-    }
 }
+
+val productClient = ProductClient()
 
 val products = dag("products") {
     val idsChannel = channel<Int>("ids", capacity = 16)
@@ -44,7 +35,13 @@ val products = dag("products") {
         }
     }
     stage("fetch", workers = 4) {
-        ProductClient().fetchNames(ids = from(idsChannel), names = to(namesChannel))
+        val ids = from(idsChannel)
+        val names = to(namesChannel)
+        work {
+            for (id in ids) {
+                names.send(productClient.fetchName(id))
+            }
+        }
     }
     stage("print") {
         val names = from(namesChannel)
@@ -86,11 +83,14 @@ fresh `snapshot.id` and shares the blueprint's `snapshot.topology`.
 
 `products.run().format()` shows the final snapshot of one execution.
 
-Each lowercase `stage` block runs once during wiring. Connect ports with `from`
-and `to`, then return a `Stage` as the last expression, either with inline `work`
-or a factory like `ProductClient().fetchNames(...)`. Each execution reuses those ports
-and stage definitions. The uppercase `Stage` block initializes once per execution,
-then each worker runs `work`. Output order can vary.
+Each `stage` block runs once during wiring. Connect ports with `from` and `to`,
+then define `work` as the last expression. Each execution reuses the ports and
+stage definitions. Each worker runs `work` independently, so names may arrive
+in a different order than the IDs.
+
+All four workers and all runs share the same `productClient`. The example client
+is stateless. If you substitute a real HTTP client, make sure it supports
+concurrent requests.
 
 `channel<Int>("ids")` declares a `Connection<Int>` backed by a fresh queue
 for each execution. A stage accesses the queue through a port: `from(idsChannel)`
