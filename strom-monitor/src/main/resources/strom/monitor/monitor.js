@@ -124,10 +124,19 @@ function breakdown(item, times = item.workers ? item.workerSnapshots.map(w => w.
   return parts.map(part => ({ ...part, share: `${rate(100 * part.nanos / total)}%` }))
 }
 
+function progressLabel({current, total}) {
+  return total ? `${(100 * current / total).toLocaleString('en-US', {maximumFractionDigits: 1})}%` : `${current} / 0`
+}
+
 function inspect(item, live, bottlenecks) {
   const rows = item.workers ? [['Workers', item.workers]] : [
     ['Capacity', item.capacity], ['Producers', item.producers.join(', ')], ['Consumers', item.consumers.join(', ')],
   ]
+  if (item.progress) {
+    const {current, total} = item.progress
+    rows.push(['Progress', progressLabel(item.progress)], ['Current', current.toLocaleString('en-US')],
+      ['Total', total.toLocaleString('en-US')], ['Remaining', Math.max(0, total - current).toLocaleString('en-US')])
+  }
   if (bottlenecks) {
     for (const part of item.parts) rows.push([part.label, `${elapsed(part.nanos)} · ${part.share}`])
     if (!item.parts.length) rows.push(['Timing', item.capacity === 0 ? 'Rendezvous' : 'No samples'])
@@ -136,9 +145,9 @@ function inspect(item, live, bottlenecks) {
       [item.workers ? 'Emit rate (msg/s)' : 'Send rate (msg/s)', rate(item.sendRate)])
     if (item.workers) {
       rows.push(['Active workers', item.activeWorkers], ['Emitted', item.emitted])
-      if (item.lastProgressAt) rows.push(['Last progress', time(item.lastProgressAt)])
+      if (item.lastProgressAt) rows.push(['Last transfer', time(item.lastProgressAt)])
       else if (item.finishedAt) rows.push(['Finished', time(item.finishedAt)])
-      else rows.push(['Last progress', 'No transfers'])
+      else rows.push(['Last transfer', 'No transfers'])
       for (const [label, counts, rates] of [['Input', item.receivedByChannel, item.inputRates], ['Output', item.emittedByChannel, item.outputRates]]) {
         for (const [path, count] of Object.entries(counts)) {
           rows.push([label, `${path} · ${count} · ${rates[path] == null ? '—' : rate(rates[path]) + '/s'}`])
@@ -272,6 +281,25 @@ async function diagram(blueprint, live) {
       if (parts.length >= 2) {
         const last = parts[parts.length - 1]
         const metrics = []
+        el.querySelector('.progress-track')?.remove()
+        if (item.progress && view === 'Status') {
+          metrics.push(progressLabel(item.progress))
+          const {current, total} = item.progress
+          if (total > 0) {
+            const box = el.querySelector('.label-container').getBBox()
+            const track = document.createElementNS(el.namespaceURI, 'g')
+            track.classList.add('progress-track')
+            for (const fraction of [1, Math.min(1, current / total)]) {
+              const line = document.createElementNS(el.namespaceURI, 'line')
+              line.setAttribute('x1', box.x + 10)
+              line.setAttribute('x2', box.x + 10 + (box.width - 20) * fraction)
+              line.setAttribute('y1', box.y + box.height - 7)
+              line.setAttribute('y2', box.y + box.height - 7)
+              track.append(line)
+            }
+            el.append(track)
+          }
+        }
         if (bottlenecks) {
           const [main] = [...item.parts].sort((a, b) => b.nanos - a.nanos)
           el.dataset.state = main?.state || 'OPEN'

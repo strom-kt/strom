@@ -18,6 +18,55 @@ import kotlin.test.assertSame
 
 class BlueprintTest {
     @Test
+    fun `workers share one progress count per stage execution`() = runTest {
+        val pipeline = dag("export", dispatcher = Dispatchers.Default) {
+            stage("read", workers = 10) {
+                Stage {
+                    setProgress(0, 9_000)
+                    work {
+                        repeat(1_000) { addProgress() }
+                    }
+                }
+            }
+            stage("other") { work {} }
+        }
+        val runs = List(4) { pipeline.start(this) }
+        for (run in runs) {
+            val root = run.await().root
+            assertEquals(Progress(10_000, 9_000), root.child("read").progress)
+            assertEquals(null, root.child("other").progress)
+            assertEquals(null, root.progress)
+        }
+    }
+
+    @Test
+    fun `reported progress can be revised and survives cancellation`() = runTest {
+        val resume = CompletableDeferred<Unit>()
+        val run = dag("export") {
+            stage("read") {
+                work {
+                    assertFailsWith<IllegalStateException> { addProgress() }
+                    assertFailsWith<IllegalArgumentException> { setProgress(0, -1) }
+                    setProgress(0, 0)
+                    resume.await()
+                    setProgress(2, 12)
+                    assertFailsWith<IllegalArgumentException> { addProgress(-1) }
+                    addProgress(5)
+                    awaitCancellation()
+                }
+            }
+        }.start(this)
+        testScheduler.runCurrent()
+        val before = run.snapshot()
+        resume.complete(Unit)
+        testScheduler.runCurrent()
+        run.cancel()
+        assertFailsWith<CancellationException> { run.await() }
+        assertEquals(Progress(0, 0), before.root.child("read").progress)
+        assertEquals(Progress(7, 12), run.snapshot().root.child("read").progress)
+    }
+
+    @Test
     fun `topology distinguishes same-name declarations and same-path stages and channels`() = runTest {
         fun declare() = dag("export") {
             val rowsChannel = channel<Int>("rows", capacity = 0)

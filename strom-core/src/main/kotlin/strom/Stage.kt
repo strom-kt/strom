@@ -38,9 +38,43 @@ public class Resource<T> internal constructor(
 
 internal class DagScope(parent: CleanupScope?) : CleanupScope(parent)
 
+// Keep updates allocation-free and read both counts under the same lock.
+internal class StageProgress {
+    private var current = 0L
+    private var total = -1L
+
+    @Synchronized fun set(current: Long, total: Long) {
+        require(current >= 0 && total >= 0) { "Progress counts must be nonnegative" }
+        this.current = current
+        this.total = total
+    }
+
+    @Synchronized fun add(increment: Long) {
+        require(increment >= 0) { "Progress increment must be nonnegative" }
+        check(total >= 0) { "Call setProgress before addProgress" }
+        current = Math.addExact(current, increment)
+    }
+
+    @Synchronized fun snapshot(): Progress? = if (total < 0) null else Progress(current, total)
+}
+
 /** Resources registered here outlive all workers of this stage. */
-public class StageScope internal constructor(path: String, parent: CleanupScope) : CleanupScope(parent) {
+public class StageScope internal constructor(
+    path: String,
+    parent: CleanupScope,
+    private val progress: StageProgress,
+) : CleanupScope(parent) {
     private val definition = WorkDefinition<Work>(path)
+
+    /**
+     * Atomically replace this stage's [NodeSnapshot.progress] for the current execution.
+     * Both counts must be nonnegative. [current] may exceed [total] if the estimate was low.
+     * Initialize once before [work] so concurrent workers can call [WorkerScope.addProgress].
+     */
+    public fun setProgress(current: Long, total: Long): Unit = progress.set(current, total)
+
+    /** Atomically advance this stage's count by a nonnegative amount after [setProgress]. */
+    public fun addProgress(increment: Long = 1): Unit = progress.add(increment)
 
     internal suspend fun initialize(stage: Stage): Work = definition.verify(with(stage) { initialize() })
 
@@ -48,7 +82,18 @@ public class StageScope internal constructor(path: String, parent: CleanupScope)
 }
 
 /** Each worker has its own cleanup stack. */
-public class WorkerScope internal constructor(parent: StageScope) : CleanupScope(parent)
+public class WorkerScope internal constructor(private val stage: StageScope) : CleanupScope(stage) {
+    /** Like [StageScope.setProgress], replace both counts for the whole stage, including other workers' updates. */
+    public fun setProgress(current: Long, total: Long): Unit = stage.setProgress(current, total)
+
+    /**
+     * Atomically advance the shared count by [increment] (default 1).
+     * @throws IllegalStateException if no one has called [setProgress] for this stage execution.
+     * @throws IllegalArgumentException if [increment] is negative.
+     * @throws ArithmeticException if the result exceeds [Long.MAX_VALUE].
+     */
+    public fun addProgress(increment: Long = 1): Unit = stage.addProgress(increment)
+}
 
 /** Cleanup operations for the current resource owner. */
 @StromDsl

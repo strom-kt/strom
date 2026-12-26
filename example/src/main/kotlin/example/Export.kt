@@ -97,6 +97,7 @@ class Export(
     }
 
     private fun readFiles(lines: Output<Line>) = Stage {
+        setProgress(0, inputs.size.toLong())
         work {
             for (file in inputs) {
                 file.bufferedReader().use { reader ->
@@ -106,6 +107,7 @@ class Export(
                         lines.send(Line("${file.name}:${++number}", text))
                     }
                 }
+                addProgress()
             }
         }
     }

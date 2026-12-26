@@ -18,13 +18,14 @@ From the repository root on JDK 17, run:
 ./gradlew :example:run --args="2 1"
 ```
 
-Open the printed **Execution** URL and select the `files` channel.
+Open the printed **Execution** URL. Select `read` to [track files read](#inspect-stage-progress)
+or the `files` channel to see whether uploads are keeping up.
 The example processes 1,000 product IDs and simulates a one-second
 fetch per batch and a 1.25-second upload per file. With one upload worker the
 export takes about four minutes, enough time to watch senders waiting for space.
 After a successful export, the dashboard stays open for three minutes. Switch
 to **Throughput** or **Bottlenecks** to inspect the result. Press Ctrl+C to exit early.
-The screenshots use shorter simulated delays, so the rates will differ.
+The backpressure and bottleneck screenshots use shorter simulated delays, so the rates will differ.
 
 ## Monitor your own pipelines
 
@@ -89,7 +90,7 @@ Micrometer sample independently.
 Execution diagrams show how many messages per second each stage receives (`in`)
 and emits (`out`) across all workers and ports. A batch counts as one message,
 so a stage grouping 20 items at a time might show `100 in · 5 out`. Once a
-stage finishes, its label shows only its name. Select it to see counts and
+stage finishes, its live rates disappear. Select it to see counts and
 rates for each input and output. If the stage finished without transferring
 anything, the inspector shows when it finished instead of a last transfer time.
 
@@ -117,6 +118,19 @@ the channel's last transfer time only when that end has a single stage.
 Shared endpoints start animating after the second snapshot.
 Reduced motion disables the dots. Finished runs and blueprints stay still.
 
+## Inspect stage progress
+
+**Unreleased (0.5.0-SNAPSHOT).** Select a stage that [reports progress](../strom-core/README.md#how-much-work-is-left)
+to see its current, total and remaining counts across all workers. Here `read`
+has finished 2 of 10 files. The 20% bar measures files read, while `23.2 out`
+counts rows emitted per second. Neither tells you how many uploads have finished.
+
+![The read stage shows 20% progress and the inspector shows 8 files remaining](screenshots/catalog-progress.png)
+
+The bar stops at full even when the percentage exceeds 100%. For a zero total,
+the diagram shows counts instead of a percentage. The finished **Status** view
+keeps the last report, even after failure or cancellation.
+
 ## Inspect a finished run
 
 Choose **Include finished** and open an execution. The summary shows cleanup
@@ -130,7 +144,7 @@ callbacks can add up to more than wall-clock time.
   an empty output buffer around a stage that spends most of its time processing.
   That's a place to investigate, not proof of a bottleneck.
 
-Stage percentages combine worker time, excluding cleanup. Sending and receiving
+In **Bottlenecks**, stage percentages combine worker time, excluding cleanup. Sending and receiving
 include scheduling time. Processing includes external I/O. Buffer occupancy is
 estimated; rendezvous channels have no buffer. Strom records these totals even
 when the dashboard is closed.

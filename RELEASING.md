@@ -33,5 +33,6 @@ Publishing requires a separate confirmation there.
 3. Wait for Central validation. Confirm all coordinates and the dependencies from
    Micrometer and Monitor to the same version of core. Drop the deployment if anything is
    wrong. Click **Publish** only when ready: released versions are immutable.
-4. Verify the released artifacts resolve from Maven Central and update the
-   development snapshot version in `build.gradle.kts`.
+4. Verify the released artifacts resolve from Maven Central. Update installation
+   versions in the root and module READMEs, remove unreleased labels for the
+   published features and advance the development snapshot in `build.gradle.kts`.

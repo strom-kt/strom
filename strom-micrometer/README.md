@@ -77,6 +77,10 @@ return to zero on the next sample without matching activity. Ages are seconds.
 | `strom.channel.pending.cleanup` | Discarded items queued for or running `onUndelivered`, including on closed, cancelled and rendezvous channels. |
 | `strom.channel.send.age.max`, `strom.channel.receive.age.max` | Age of the oldest pending operation in each direction. |
 
+The `progress.age.max` gauges measure channel activity. [Stage progress](../strom-core/README.md#how-much-work-is-left)
+reported with `setProgress` or `addProgress` doesn't reset those ages or create
+additional meters.
+
 A sustained full buffer with an aging send suggests backpressure. Inspect the
 individual execution snapshots to see which workers and channels belong to the
 same run. Aggregates alone cannot establish a deadlock.

@@ -827,6 +827,49 @@ is `"${execution.id}/${failure.path}"`. Workers are numbered from 1. If initiali
 detected after workers return also names the stage. Concurrent failures can race; the first recorded failure is a starting
 point for investigation, not a guarantee of chronological order.
 
+## How much work is left?
+
+**Unreleased (0.5.0-SNAPSHOT).**
+
+When a stage knows its workload, report progress in its own units, such as
+files, rows or bytes. Initialize the count once in `Stage` before the workers
+start. Each `addProgress()` advances the same counter for this execution:
+
+```kotlin
+import java.util.concurrent.ConcurrentLinkedQueue
+import strom.Stage
+
+// Inside dag { ... }
+stage("read", workers = 10) {
+    val rows = to(rowsChannel)
+    Stage {
+        val files = ConcurrentLinkedQueue(inputFiles)
+        setProgress(current = 0, total = files.size.toLong())
+        work {
+            while (true) {
+                val file = files.poll() ?: break
+                for (row in readRows(file)) rows.send(row)
+                addProgress() // One file, regardless of how many rows it contained.
+            }
+        }
+    }
+}
+```
+
+Both functions are available in `Stage` and `work`. A single worker can call
+`setProgress` directly in `work`. It atomically replaces both counts, so avoid
+resetting the counter in each worker. Use `addProgress(page.size.toLong())`
+to count a page at a time. Increments require a prior `setProgress` and all
+values must be nonnegative. The total can change and the count can exceed it.
+
+`snapshot.root.child("read").progress` is `null` until the first report of
+each run. After two of ten files, it holds `Progress(current=2, total=10)`
+and `snapshot.format()` shows `progress=2/10`. The [Monitor](../strom-monitor/README.md#inspect-stage-progress)
+shows 20% for `read`, even if downstream stages still have work to do.
+The final snapshot keeps the last reported values on success, failure or
+cancellation. Reporting progress doesn't change `lastProgressAt`, which tracks
+channel transfers.
+
 ## How fast is a run moving?
 
 Take two snapshots of the same execution. Divide the change in a channel's
@@ -1010,7 +1053,8 @@ in the reader's scope: `shutdown` joins the job without rethrowing its failure.
 
 ## Executable examples
 
-- [PipelineTest](src/test/kotlin/strom/PipelineTest.kt): competing workers, cache hits bypassing batched misses, shared outputs and an error writer.
+- [BlueprintTest](src/test/kotlin/strom/BlueprintTest.kt): shared stage progress across workers and independent counts across executions.
+- [PipelineTest](src/test/kotlin/strom/PipelineTest.kt): timed batches, competing workers, cache hits bypassing batched misses, shared outputs and an error writer.
 - [ExecutionTest](src/test/kotlin/strom/ExecutionTest.kt): backpressure, concurrent runs, supervision, cancellation, multiple inputs, parallel producers and invalid graphs.
 - [OwnershipTest](src/test/kotlin/strom/OwnershipTest.kt): undelivered items during cancellation, iterator abandonment and rejected sends.
 - [UploadTest](src/test/kotlin/strom/UploadTest.kt): real temporary files and a simulated upload service. The uploader deletes files it receives; the application owns cleanup of unconsumed files on cancellation.

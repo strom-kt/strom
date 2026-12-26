@@ -254,6 +254,9 @@ public enum class ChannelStatus { OPEN, DRAINING, CLOSED, CANCELLED }
 public class StageExecutionException(public val stagePath: String, cause: CancellationException) :
     IllegalStateException("Stage $stagePath threw a cancellation exception while active", cause)
 
+/** Application-reported work for one stage execution. [current] can exceed an estimated [total]. */
+public data class Progress(val current: Long, val total: Long)
+
 public data class NodeSnapshot(
     val path: String,
     val status: Status,
@@ -264,12 +267,15 @@ public data class NodeSnapshot(
     val received: Long,
     val emitted: Long,
     val children: List<NodeSnapshot>,
+    /** Latest channel transfer in this stage or its descendants. Reports to [StageScope.setProgress] do not change it. */
     val lastProgressAt: Instant?,
     val workerSnapshots: List<WorkerSnapshot> = emptyList(),
     /** Messages taken by this stage across all workers, keyed by full input channel path. */
     val receivedByChannel: Map<String, Long> = emptyMap(),
     /** Successful sends by this stage across all workers, keyed by full output channel path. */
     val emittedByChannel: Map<String, Long> = emptyMap(),
+    /** Last reported values across all workers, or null for DAGs and stages that never reported. */
+    val progress: Progress? = null,
 ) {
     /** Looks up one immediate child by [name]. Chain calls for nested stages: `child("resolve").child("fetch")`. */
     public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path == "$path/$name" }
@@ -350,6 +356,7 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
     val received = AtomicLongArray(plan.inputs.size)
     val emitted = AtomicLongArray(plan.outputs.size)
     val lastProgressAt = AtomicReference<Instant?>()
+    private val stageProgress = if (plan.operation != null) StageProgress() else null
     private val invocations = List(plan.workers) { Worker(this, it + 1) }
     @Volatile private var status = Status.PENDING
     @Volatile private var startedAt: Instant? = null
@@ -374,7 +381,7 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
             if (operation == null) {
                 executeDag(DagScope(parent), report)
             } else {
-                executeStage(operation, StageScope(path, checkNotNull(parent)), report)
+                executeStage(operation, StageScope(path, checkNotNull(parent), checkNotNull(stageProgress)), report)
             }
             currentCoroutineContext().ensureActive()
             plan.inputs.forEach { queue(it).consumerFinished() }
@@ -452,12 +459,12 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
     fun snapshot(): NodeSnapshot {
         val nested = children.map { it.snapshot() }
         val snapshots = invocations.map { it.snapshot() }
-        val progress = if (nested.isEmpty()) lastProgressAt.get() else nested.mapNotNull { it.lastProgressAt }.maxOrNull()
+        val lastTransfer = if (nested.isEmpty()) lastProgressAt.get() else nested.mapNotNull { it.lastProgressAt }.maxOrNull()
         val inputs = counts(plan.inputs, received)
         val outputs = counts(plan.outputs, emitted)
         return NodeSnapshot(
             path, status, startedAt, finishedAt, plan.workers, snapshots.count { it.status == Status.RUNNING },
-            inputs.values.sum(), outputs.values.sum(), nested, progress, snapshots, inputs, outputs,
+            inputs.values.sum(), outputs.values.sum(), nested, lastTransfer, snapshots, inputs, outputs, stageProgress?.snapshot(),
         )
     }
 }

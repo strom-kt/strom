@@ -47,6 +47,8 @@ tr:hover td { background: #f7fafc }
 #graph { text-align: center; padding: 0 12px 12px; overflow: auto }
 #graph svg { width: 100%; max-height: max(85vh, 840px) }
 #graph .node { cursor: pointer }
+#graph .progress-track line { stroke: var(--ink); stroke-width: 4px; pointer-events: none }
+#graph .progress-track line:first-child { opacity: .18 }
 #graph .activity { pointer-events: none; fill: #007d99 !important; stroke: white !important; stroke-width: 1; opacity: 0; animation: transfer linear infinite }
 @keyframes transfer {
   from { offset-distance: 6px; opacity: 0 }

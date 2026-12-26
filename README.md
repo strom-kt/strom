@@ -36,7 +36,7 @@ After the run, inspect where workers spent their time and which buffers filled u
 - Workers compete for items. Each delivered item goes to one consumer, even when several stages read from the same channel.
 - A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
 - An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.
-- Execution snapshots expose queue depths, pending operations, worker progress and the first failure Strom observed.
+- Execution snapshots expose queue depths, pending operations, worker transfer counts and the first failure Strom observed.
 - If a cleanup callback throws, Strom records the failure in `snapshot.cleanupFailures` and continues with the remaining callbacks. Ordinary cleanup exceptions can occur even on successful runs.
 
 ## Installation
@@ -58,6 +58,10 @@ dependencies {
     implementation("io.github.strom-kt:strom-micrometer:0.4.0")
 }
 ```
+
+**Unreleased (0.5.0-SNAPSHOT):** This checkout also supports [timed batches](strom-core/README.md#how-long-does-a-batch-wait)
+and [stage progress](strom-core/README.md#how-much-work-is-left). These APIs aren't in 0.4.0.
+To see progress locally, [run the catalog example](strom-monitor/README.md#try-the-catalog-export).
 
 ## 1. Example: Simple DAG with 2 stages and 1 channel
 
