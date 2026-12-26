@@ -37,7 +37,7 @@ internal class Worker(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<Worker>
 
-    class Pending(val operation: Operation, val channel: String, val offsetNanos: Long)
+    class Pending(val operation: Operation, val channel: String, val startedNanos: Long)
 
     val path = "${stage.path}/worker-$number"
     @Volatile private var working = false
@@ -52,7 +52,6 @@ internal class Worker(
     private var emitted = 0L
     private val pending = mutableListOf<Pending>()
     private var sends = 0
-    private var startedNanos = 0L
     private var since = 0L
     private var receiving = 0L
     private var sending = 0L
@@ -76,8 +75,7 @@ internal class Worker(
         synchronized(this) {
             startedAt = Instant.now()
             status = Status.RUNNING
-            startedNanos = System.nanoTime()
-            since = startedNanos
+            since = System.nanoTime()
             working = true
         }
         val scope = WorkerScope(parent)
@@ -108,7 +106,7 @@ internal class Worker(
     @Synchronized fun begin(operation: Operation, channel: String): Pending {
         account()
         if (operation == Operation.SEND) sends++
-        return Pending(operation, channel, since - startedNanos).also { pending.add(it) }
+        return Pending(operation, channel, since).also { pending.add(it) }
     }
 
     @Synchronized fun end(operation: Pending, sentAt: Instant? = null) {
@@ -132,9 +130,10 @@ internal class Worker(
 
     @Synchronized fun snapshot(): WorkerSnapshot {
         if (working) account()
-        // Only operations still pending at snapshot time need a wall-clock timestamp.
-        val operations = pending.map {
-            PendingOperation(it.operation, it.channel, checkNotNull(startedAt).plusNanos(it.offsetNanos))
+        // Anchor monotonic wait durations to the current wall clock, which may have shifted since startup.
+        val operations = if (pending.isEmpty()) emptyList() else {
+            val now = Instant.now()
+            pending.map { PendingOperation(it.operation, it.channel, now.minusNanos(since - it.startedNanos)) }
         }
         return WorkerSnapshot(
             path, status, startedAt, finishedAt, lastProgressAt, received, emitted, operations,
