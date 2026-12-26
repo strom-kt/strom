@@ -1,12 +1,54 @@
 package strom
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class PipelineTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `batch flushes on first item deadline, size or input closure`() = runTest {
+        val received = mutableListOf<Pair<Long, List<Int>>>()
+        dag("export") {
+            val ids = channel<Int>("ids")
+            val requests = channel<List<Int>>("requests")
+            stage("read") {
+                val output = to(ids)
+                work {
+                    delay(7.seconds)
+                    output.send(1)
+                    delay(3.seconds)
+                    output.send(2)
+                    delay(4.seconds)
+                    for (id in 3..6) output.send(id)
+                    delay(6.seconds)
+                    output.send(7)
+                }
+            }
+            stage("batch") { Batch(from(ids), to(requests), size = 3, maxWait = 5.seconds) }
+            stage("fetch") {
+                val input = from(requests)
+                work {
+                    for (batch in input) received.add(testScheduler.currentTime to batch)
+                }
+            }
+        }.run()
+        assertEquals(
+            listOf(
+                12_000L to listOf(1, 2),
+                14_000L to listOf(3, 4, 5),
+                19_000L to listOf(6),
+                20_000L to listOf(7),
+            ),
+            received,
+        )
+    }
+
     @Test
     fun `workers compete for items and the sink drains after the last worker`() = runTest {
         val squares = mutableListOf<Int>()

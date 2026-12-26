@@ -515,6 +515,33 @@ and GPU stages both use `from(requestsChannel)`, each request goes to one worker
 Strom guarantees no particular split between them. If both an uploader and an
 archiver need every file, send each file to two separate queues instead.
 
+## How long does a batch wait?
+
+By default, `Batch` sends a batch when it reaches `size` or its input closes
+normally. For sparse inputs such as cache misses, you may want to send a
+partial batch even while the input stays open.
+
+**Unreleased (0.5.0-SNAPSHOT):** Set `maxWait` to limit how long a worker
+waits for more items:
+
+```kotlin
+import kotlin.time.Duration.Companion.seconds
+import strom.Batch
+
+// Inside dag { ... }
+stage("batch") {
+    Batch(from(missesChannel), to(requestsChannel), size = 100, maxWait = 5.seconds)
+}
+```
+
+Each worker starts its own timer when it takes the first item of a batch.
+An item arriving four seconds later joins that batch without restarting the
+timer. At five seconds the worker starts sending, even if it has only those
+two items. A full output channel can still delay delivery. Idle workers send
+no empty batches. `maxWait` must be positive. Omit it or pass `Duration.INFINITE`
+to disable the timer. The [ownership rules](#who-releases-a-resource) are the
+same for timed and full batches.
+
 ## How do I merge inputs safely?
 
 If both producers emit the same type, they can send to one channel, as `lookup`

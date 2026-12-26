@@ -22,6 +22,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class LifecycleTest {
     @Test
@@ -723,6 +724,32 @@ class LifecycleTest {
         assertEquals(3L, cleanup.count)
         assertEquals(setOf("release 1", "release 3", "release 5"), cleanup.entries.map { it.message }.toSet())
         assertTrue(cleanup.entries.all { it.path.startsWith("dag:export/stage:batch/worker:") })
+    }
+
+    @Test
+    fun `cancelling a blocked timed flush releases the batch and the next item exactly once`() = runTest {
+        val released = mutableListOf<Int>()
+        val run = dag("export") {
+            val items = channel<Int>("items", 0) { released.add(it) }
+            val batches = channel<List<Int>>("batches", 0) { released.addAll(it) }
+            stage("read") {
+                val output = to(items)
+                work {
+                    output.send(1)
+                    delay(2.seconds)
+                    output.send(2)
+                }
+            }
+            stage("batch") {
+                Batch(from(items), to(batches), size = 3, maxWait = 1.seconds) { released.add(it) }
+            }
+            stage("save") { from(batches); work { awaitCancellation() } }
+        }.start(this)
+        delay(3.seconds)
+        assertEquals(1, run.snapshot().channel("batches").pendingSends)
+        run.cancel()
+        assertFailsWith<CancellationException> { run.await() }
+        assertEquals(listOf(1, 2), released.sorted())
     }
 
     @Test
