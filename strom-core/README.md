@@ -5,86 +5,96 @@ snapshots. For aggregated metrics, see [strom-micrometer](../strom-micrometer/RE
 
 ## Define a pipeline
 
+Four `fetch` workers share a stream of product IDs. While one worker waits for
+an HTTP response, the others can fetch different products. Here `delay` simulates
+the wait so you can run the example offline.
+
 ```kotlin
+import kotlinx.coroutines.delay
 import strom.Input
 import strom.Output
 import strom.Stage
 import strom.dag
 import strom.format
 
-class Square {
-    fun calculate(numbers: Input<Int>, squares: Output<Int>) = Stage {
+class ProductClient {
+    suspend fun fetchName(id: Int): String {
+        delay(50)
+        return "Product $id"
+    }
+
+    fun fetchNames(ids: Input<Int>, names: Output<String>) = Stage {
         work {
-            for (n in numbers) {
-                squares.send(n * n)
+            for (id in ids) {
+                names.send(fetchName(id))
             }
         }
     }
 }
 
-val squares = dag("squares") {
-    val numbersChannel = channel<Int>("numbers", capacity = 16)
-    val resultsChannel = channel<Int>("results", capacity = 8)
-    stage("generate") {
-        val numbers = to(numbersChannel)
+val products = dag("products") {
+    val idsChannel = channel<Int>("ids", capacity = 16)
+    val namesChannel = channel<String>("names", capacity = 8)
+    stage("read") {
+        val ids = to(idsChannel)
         work {
-            for (n in 1..100) {
-                numbers.send(n)
+            for (id in 1..100) {
+                ids.send(id)
             }
         }
     }
-    stage("square", workers = 4) {
-        Square().calculate(numbers = from(numbersChannel), squares = to(resultsChannel))
+    stage("fetch", workers = 4) {
+        ProductClient().fetchNames(ids = from(idsChannel), names = to(namesChannel))
     }
     stage("print") {
-        val results = from(resultsChannel)
+        val names = from(namesChannel)
         work {
-            for (result in results) {
-                println(result)
+            for (name in names) {
+                println(name)
             }
         }
     }
 }
 
 suspend fun main() {
-    println(squares.format())
-    println(squares.run().format())
+    println(products.format())
+    println(products.run().format())
 }
 ```
 
 `dag()` wires and validates the graph synchronously before returning a `Dag`.
-`squares.format()` shows its immutable topology without running it.
+`products.format()` shows its immutable topology without running it.
 
 ```text
-dag squares
-  stage generate (workers=1)
-  stage square (workers=4)
+dag products
+  stage read (workers=1)
+  stage fetch (workers=4)
   stage print (workers=1)
-squares/generate → squares/numbers (capacity=16) → squares/square
-squares/square → squares/results (capacity=8) → squares/print
+products/read → products/ids (capacity=16) → products/fetch
+products/fetch → products/names (capacity=8) → products/print
 ```
 
-`println(squares.toMermaid())` prints a Mermaid flowchart. Paste it
+`println(products.toMermaid())` prints a Mermaid flowchart. Paste it
 inside a `mermaid` code block on GitHub. Rectangles show stages and worker counts,
 rounded nodes show channels and capacities, and groups show nested DAGs.
 No monitor or JavaScript dependency is needed to generate the source.
 
-For programmatic inspection, `squares.topology.root` contains the stage tree and
-`squares.topology.channels` lists routes by full path. Each `dag()` declaration
-gets its own `squares.id`, even for identical names and wiring. Each run gets a
+For programmatic inspection, `products.topology.root` contains the stage tree and
+`products.topology.channels` lists routes by full path. Each `dag()` declaration
+gets its own `products.id`, even for identical names and wiring. Each run gets a
 fresh `snapshot.id` and shares the blueprint's `snapshot.topology`.
 
-`squares.run().format()` shows the final snapshot of one execution.
+`products.run().format()` shows the final snapshot of one execution.
 
 Each lowercase `stage` block runs once during wiring. Connect ports with `from`
 and `to`, then return a `Stage` as the last expression, either with inline `work`
-or a factory like `Square().calculate(...)`. Each execution reuses those ports
+or a factory like `ProductClient().fetchNames(...)`. Each execution reuses those ports
 and stage definitions. The uppercase `Stage` block initializes once per execution,
 then each worker runs `work`. Output order can vary.
 
-`channel<Int>("numbers")` declares a `Connection<Int>` backed by a fresh queue
-for each execution. A stage accesses the queue through a port: `from(numbersChannel)`
-returns an `Input<Int>` and `to(numbersChannel)` returns an `Output<Int>`. The queue holds
+`channel<Int>("ids")` declares a `Connection<Int>` backed by a fresh queue
+for each execution. A stage accesses the queue through a port: `from(idsChannel)`
+returns an `Input<Int>` and `to(idsChannel)` returns an `Output<Int>`. The queue holds
 64 items by default. With `capacity = 0`, each send waits for a receiver
 instead of buffering an item (a rendezvous).
 
@@ -141,7 +151,7 @@ runs. To run one body in parallel, set `workers` on `stage`.
 
 ## How does Strom handle coroutine scopes?
 
-`squares.run()` creates a child scope with Kotlin's `coroutineScope` and waits
+`products.run()` creates a child scope with Kotlin's `coroutineScope` and waits
 for the final `ExecutionSnapshot`.
 Cancelling the caller cancels the execution. An unhandled worker failure cancels
 the other workers, including those in nested DAGs.
@@ -190,11 +200,11 @@ stage dispatcher also covers `Stage` initialization, `work` and worker cleanup.
 
 ### Inspect or cancel a running execution
 
-If you only need the final snapshot, **prefer `squares.run()`** and catch
-`DagExecutionException` around that call. Use `squares.run(registry)` the
+If you only need the final snapshot, **prefer `products.run()`** and catch
+`DagExecutionException` around that call. Use `products.run(registry)` the
 same way when you want to monitor the run.
 
-`squares.start(scope)` returns a handle. The supplied `CoroutineScope` owns
+`products.start(scope)` returns a handle. The supplied `CoroutineScope` owns
 the execution. Cancelling the scope cancels all its children, while
 `execution.cancel()` cancels just that execution.
 
@@ -207,7 +217,7 @@ import strom.format
 
 try {
     coroutineScope {
-        val execution = squares.start(this)
+        val execution = products.start(this)
         println(execution.snapshot().format())
         execution.await()
     }
@@ -221,7 +231,7 @@ try {
 failed child can cancel the coroutine waiting inside the same scope before
 `await()` resumes. In that case, `await()` throws `CancellationException`,
 but the enclosing `coroutineScope` propagates the original `DagExecutionException`.
-The same catch placement works with `squares.start(this, registry)`.
+The same catch placement works with `products.start(this, registry)`.
 
 ### Run independent executions
 
@@ -234,8 +244,8 @@ import strom.DagExecutionException
 import strom.format
 
 supervisorScope {
-    val first = squares.start(this)
-    val second = squares.start(this)
+    val first = products.start(this)
+    val second = products.start(this)
     for (execution in listOf(first, second)) {
         try {
             execution.await()
@@ -836,7 +846,7 @@ not advance these timestamps.
 | `CLOSED` | Producers finished and no items remain outstanding. |
 | `CANCELLED` | The run stopped before the queue closed normally. |
 
-Inspect `execution.snapshot().channel("numbers")`. A sustained full `estimatedDepth`
+Inspect `execution.snapshot().channel("ids")`. A sustained full `estimatedDepth`
 with `pendingSends > 0` suggests downstream backpressure. `outstanding` counts
 items from send registration until the consumer calls `next()` or the item is
 discarded. It includes blocked sends, so it can exceed capacity. `estimatedDepth`
@@ -852,7 +862,7 @@ channel. These items no longer count toward `outstanding` or `estimatedDepth`.
 Each batch counts as one channel item. A callback that throws leaves the
 backlog and appears in `cleanupFailures`.
 
-Inspect `root.child("square")` on the snapshot for
+Inspect `root.child("fetch")` on the snapshot for
 timestamps, worker counts and throughput counters. Calling `dag("resolve")`
 inside `dag("catalog")` groups its stages under `catalog/resolve` in the same
 snapshot tree. The nested DAG runs and fails with its parent.
@@ -868,7 +878,7 @@ val fetch = snapshot.root.child("resolve").child("fetch") // catalog/resolve/fet
 child name at a time. Micrometer uses `dag=catalog` and root-relative tags
 such as `channel=resolve/misses` and `stage=resolve/fetch`.
 
-For a stage with parallel workers, inspect `root.child("square").workerSnapshots`.
+For a stage with parallel workers, inspect `root.child("fetch").workerSnapshots`.
 Each entry describes one invocation of `work`, including its path, status,
 start and finish times, transfer counters and `lastProgressAt`. A healthy peer
 can keep the stage moving while another worker stalls. Check `pendingOperations`
@@ -886,7 +896,7 @@ import strom.ExecutionRegistry
 import kotlin.time.Duration.Companion.minutes
 
 val registry = ExecutionRegistry(retention = 5.minutes, maxRetainedExecutions = 1000)
-val execution = squares.start(scope, registry)
+val execution = products.start(scope, registry)
 for (run in registry.summaries()) {
     println("${run.topology.name} ${run.id}: ${run.status}")
 }
@@ -894,7 +904,7 @@ execution.await()
 println(registry.snapshot(execution.id))
 ```
 
-`squares.run(registry)` also registers the execution. Use `summaries()` for
+`products.run(registry)` also registers the execution. Use `summaries()` for
 running and retained runs or `summary(id)` for one. Both read root status,
 timestamps and cleanup failures without sampling workers or channels. Check
 `isFinal` to tell whether the outcome has settled.
