@@ -2,6 +2,7 @@
 
 [![strom-core on Maven Central](https://img.shields.io/maven-central/v/io.github.strom-kt/strom-core?label=strom-core)](https://central.sonatype.com/artifact/io.github.strom-kt/strom-core)
 [![strom-micrometer on Maven Central](https://img.shields.io/maven-central/v/io.github.strom-kt/strom-micrometer?label=strom-micrometer)](https://central.sonatype.com/artifact/io.github.strom-kt/strom-micrometer)
+[![strom-monitor on Maven Central](https://img.shields.io/maven-central/v/io.github.strom-kt/strom-monitor?label=strom-monitor)](https://central.sonatype.com/artifact/io.github.strom-kt/strom-monitor)
 [![Build](https://github.com/strom-kt/strom/actions/workflows/build.yml/badge.svg)](https://github.com/strom-kt/strom/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/strom-kt/strom/blob/main/LICENSE)
 
@@ -20,10 +21,10 @@ Strom runs the graph in your Kotlin coroutine scope. You can [choose a dispatche
 for a whole DAG or a single stage. Execution snapshots help you find bottlenecks
 without a separate execution engine or monitoring backend.
 
-On `main`, `pipeline.toMermaid()` generates a flowchart without running the DAG.
+`pipeline.toMermaid()` generates a flowchart without running the DAG.
 The optional [Strom Monitor](strom-monitor/README.md) shows the same graph with
 live throughput. Select a stage or channel for worker counts or queue depths.
-Both features are in development for 0.4.0.
+After the run, inspect where workers spent their time and which buffers filled up.
 
 ## Execution guarantees
 
@@ -44,15 +45,17 @@ Strom requires Java 17 or later. To install it from Maven Central, add this to `
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-core:0.3.0")
+    implementation("io.github.strom-kt:strom-core:0.4.0")
 }
 ```
 
-For Micrometer metrics, use `strom-micrometer` instead. It includes `strom-core`.
+For a local dashboard or Micrometer metrics, choose either or both dependencies
+below. Each includes `strom-core`, so you can omit the separate core dependency.
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-micrometer:0.3.0")
+    implementation("io.github.strom-kt:strom-monitor:0.4.0")
+    implementation("io.github.strom-kt:strom-micrometer:0.4.0")
 }
 ```
 

@@ -64,7 +64,7 @@ squares/generate → squares/numbers (capacity=16) → squares/square
 squares/square → squares/results (capacity=8) → squares/print
 ```
 
-On `main`, `println(squares.toMermaid())` prints a Mermaid flowchart. Paste it
+`println(squares.toMermaid())` prints a Mermaid flowchart. Paste it
 inside a `mermaid` code block on GitHub. Rectangles show stages and worker counts,
 rounded nodes show channels and capacities, and groups show nested DAGs.
 No monitor or JavaScript dependency is needed to generate the source.

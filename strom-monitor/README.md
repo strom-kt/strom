@@ -4,9 +4,15 @@ Strom Monitor is a read-only browser view of an application's `ExecutionRegistry
 It runs in the application JVM and serves Mermaid locally. You don't need a CDN,
 database or separate frontend installation.
 
+In this catalog export, the `files` channel holds two files and a sender is
+waiting for `upload` to make room. The [finished run](#inspect-a-finished-run)
+shows whether that was a brief pause or a persistent bottleneck.
+
+![Live catalog export with throughput on the graph and one pending send on the full files channel](screenshots/catalog-live.png)
+
 ## Try the catalog export
 
-This module is in development for 0.4.0. From the repository root on JDK 17, run:
+From the repository root on JDK 17, run:
 
 ```sh
 ./gradlew :example:run --args="2 1"
@@ -18,10 +24,19 @@ fetch per batch and a 1.25-second upload per file. With one upload worker the
 export takes about four minutes, enough time to watch senders waiting for space.
 After a successful export, the dashboard stays open for three minutes. Switch
 to **Throughput** or **Bottlenecks** to inspect the result. Press Ctrl+C to exit early.
+The screenshots use shorter simulated delays, so the rates will differ.
 
 ## Monitor your own pipelines
 
-`strom-monitor` includes `strom-core`. Create one monitor for the lifetime of
+Add `strom-monitor` to `build.gradle.kts`. It includes `strom-core`.
+
+```kotlin
+dependencies {
+    implementation("io.github.strom-kt:strom-monitor:0.4.0")
+}
+```
+
+Create one monitor for the lifetime of
 your application and pass its registry to `pipeline.start(scope, registry)` or
 `pipeline.run(registry)`. You can share a registry with `strom-micrometer`.
 
@@ -99,6 +114,22 @@ Stage percentages combine worker time, excluding cleanup. Sending and receiving
 include scheduling time. Processing includes external I/O. Buffer occupancy is
 estimated; rendezvous channels have no buffer. Strom records these totals even
 when the dashboard is closed.
+
+In the catalog run above, `files` was full for an estimated 99.2% of the run
+and `upload` spent 99.9% of its time processing. Try a second upload worker
+with `--args="2 2"` and compare the export duration and buffer occupancy.
+
+![Bottlenecks view of the completed catalog export showing the files buffer full for 25 seconds](screenshots/catalog-bottlenecks.png)
+
+## Diagnose a failure
+
+The monitor lists the first execution failure separately from cleanup errors.
+In this example, `upload` failed with HTTP 503. Its cleanup callback then failed
+to remove a temporary file. The two paths identify where each error occurred.
+
+![Failed orders execution showing the upload error, the cleanup error and the failed worker](screenshots/orders-failure.png)
+
+## How long are runs available?
 
 The monitor keeps no separate history. A blueprint appears with its first
 registered run and disappears when the registry no longer holds any of its runs.
