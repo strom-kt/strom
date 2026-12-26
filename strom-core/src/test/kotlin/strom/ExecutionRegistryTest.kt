@@ -45,10 +45,13 @@ class ExecutionRegistryTest {
         val b = pipeline.start(this, registry)
         testScheduler.runCurrent()
         assertEquals(setOf(a.id, b.id), registry.runningSnapshots().map { it.id }.toSet())
+        assertEquals(setOf(a.id, b.id), registry.summaries().map { it.id }.toSet())
+        assertSame(pipeline.topology, registry.summary(a.id)?.topology)
         assertEquals(Status.RUNNING, registry.snapshot(a.id)?.root?.status)
         a.cancel()
         assertFailsWith<CancellationException> { a.await() }
         assertNull(registry.snapshot(a.id))
+        assertNull(registry.summary(a.id))
         assertEquals(b.id, registry.runningSnapshots().single().id)
         b.cancel()
         assertFailsWith<CancellationException> { b.await() }
@@ -110,6 +113,10 @@ class ExecutionRegistryTest {
         assertNull(registry.snapshot(runs[0].id))
         assertEquals(runs.drop(1).map { it.id }, registry.finishedSnapshots().map { it.id })
         clock += 4.seconds
+        val retained = registry.summaries().single()
+        assertEquals(runs[2].id, retained.id)
+        assertTrue(retained.isFinal)
+        assertEquals(Status.COMPLETED, retained.status)
         assertNull(registry.snapshot(runs[1].id))
         assertEquals(runs[2].id, registry.finishedSnapshots().single().id)
         clock += 1.seconds

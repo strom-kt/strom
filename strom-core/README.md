@@ -887,13 +887,20 @@ import kotlin.time.Duration.Companion.minutes
 
 val registry = ExecutionRegistry(retention = 5.minutes, maxRetainedExecutions = 1000)
 val execution = squares.start(scope, registry)
-println(registry.runningSnapshots())
+for (run in registry.summaries()) {
+    println("${run.topology.name} ${run.id}: ${run.status}")
+}
 execution.await()
 println(registry.snapshot(execution.id))
 ```
 
-`squares.run(registry)` also registers the execution. A live query samples the
-runs present when the query starts; they can finish while it samples them.
+`squares.run(registry)` also registers the execution. Use `summaries()` for
+running and retained runs or `summary(id)` for one. Both read root status,
+timestamps and cleanup failures without sampling workers or channels. Check
+`isFinal` to tell whether the outcome has settled.
+
+For full details, `runningSnapshots()` samples the runs present when the query
+starts; they can finish while it samples them.
 `ExecutionRegistry()` retains up to 1,000 final snapshots for up to 10 minutes.
 Pass `retention = Duration.ZERO` to disable history. `finishedSnapshots()`
 returns final snapshots oldest first, up to the time or count limit. Expiration

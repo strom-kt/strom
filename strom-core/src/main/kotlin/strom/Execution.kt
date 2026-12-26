@@ -47,6 +47,9 @@ public class DagExecution internal constructor(
     public fun cancel(): Unit = job.cancel()
     public fun snapshot(): ExecutionSnapshot = if (result.isInitialized()) finalSnapshot else capture(isFinal = false)
 
+    internal fun summary(): ExecutionSummary =
+        if (result.isInitialized()) finalSnapshot.summary() else root.summary(topology, report)
+
     private fun capture(isFinal: Boolean): ExecutionSnapshot = ExecutionSnapshot(
         id = id,
         topology = topology,
@@ -351,6 +354,10 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
     @Volatile private var status = Status.PENDING
     @Volatile private var startedAt: Instant? = null
     @Volatile private var finishedAt: Instant? = null
+
+    fun summary(topology: DagTopology, report: ExecutionReport) = ExecutionSummary(
+        report.id, topology, status, startedAt, finishedAt, report.cleanupFailures.get(), Instant.now(), isFinal = false,
+    )
 
     fun executionContext(report: ExecutionReport) =
         CoroutineName("${report.id}/$path") + (plan.dispatcher ?: EmptyCoroutineContext)

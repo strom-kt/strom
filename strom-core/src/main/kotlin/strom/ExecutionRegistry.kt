@@ -1,10 +1,27 @@
 package strom
 
+import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+
+/** Root execution state without sampling stages, workers or channels. The topology is shared. */
+public class ExecutionSummary internal constructor(
+    public val id: UUID,
+    public val topology: DagTopology,
+    public val status: Status,
+    public val startedAt: Instant?,
+    public val finishedAt: Instant?,
+    public val cleanupFailures: CleanupFailures,
+    public val capturedAt: Instant,
+    public val isFinal: Boolean,
+)
+
+internal fun ExecutionSnapshot.summary() = ExecutionSummary(
+    id, topology, root.status, root.startedAt, root.finishedAt, cleanupFailures, capturedAt, isFinal,
+)
 
 /** Application-owned registry. Only executions explicitly started with this registry appear here. */
 public class ExecutionRegistry internal constructor(
@@ -20,10 +37,27 @@ public class ExecutionRegistry internal constructor(
         require(maxRetainedExecutions > 0) { "maxRetainedExecutions must be positive" }
     }
 
-    private class Entry(val snapshot: ExecutionSnapshot, val added: TimeMark)
+    private class Entry(val snapshot: ExecutionSnapshot, val added: TimeMark) {
+        val summary = snapshot.summary()
+    }
     private val running = mutableMapOf<UUID, DagExecution>()
     private val finished = linkedMapOf<UUID, Entry>()
     private val subscriptions = mutableSetOf<CompletionSubscription>()
+
+    /** Lists retained and running executions without capturing full snapshots. */
+    @Synchronized public fun summaries(): List<ExecutionSummary> {
+        evict()
+        return buildList(finished.size + running.size) {
+            finished.values.mapTo(this) { it.summary }
+            running.values.mapTo(this) { it.summary() }
+        }
+    }
+
+    /** Returns null for an unknown or expired execution. */
+    @Synchronized public fun summary(id: UUID): ExecutionSummary? {
+        evict()
+        return finished[id]?.summary ?: running[id]?.summary()
+    }
 
     public fun runningSnapshots(): List<ExecutionSnapshot> =
         synchronized(this) { running.values.toList() }.map { it.snapshot() }
