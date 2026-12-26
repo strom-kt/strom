@@ -73,7 +73,7 @@ function throughput(run, previous) {
     const portRates = key => Object.fromEntries(Object.entries(item[key]).map(([path, count]) =>
       [path, perSecond(count, before[i]?.[key][path])]))
     const send = item.workers ? 'emitted' : 'sent'
-    return { ...item, receiveRate: perSecond(item.received, before[i]?.received),
+    return { ...item, capturedAt: run.capturedAt, receiveRate: perSecond(item.received, before[i]?.received),
       sendRate: perSecond(item[send], before[i]?.[send]),
       ...item.workers ? { inputRates: portRates('receivedByChannel'), outputRates: portRates('emittedByChannel') } : {} }
   })
@@ -140,8 +140,13 @@ function inspect(item, live, bottlenecks) {
   }
   const workers = (item.workerSnapshots || []).map((worker, i) => {
     const timing = bottlenecks ? breakdown(item, [worker.timing]) : []
+    let progress = ''
+    if (worker.status === 'RUNNING') {
+      const age = duration({startedAt: worker.lastProgressAt || worker.startedAt, capturedAt: item.capturedAt})
+      progress = worker.lastProgressAt ? `<br>Last transfer ${age} ago` : `<br>Started ${age} ago · no transfers yet`
+    }
     return `<p><b>Worker ${i + 1}</b> ${badge(worker.status)}
-      <br>${worker.received} received · ${worker.emitted} emitted
+      <br>${worker.received} received · ${worker.emitted} emitted${progress}
       ${timing.filter(part => part.nanos).map(part => `<br>${part.label}: ${text(elapsed(part.nanos))} · ${text(part.share)}`).join('')}
       ${worker.pendingOperations.map(op => `<br>${op.operation} ${text(op.channelPath)} since ${time(op.since)}`).join('')}</p>`
   })
@@ -349,7 +354,7 @@ function navigate() {
   search.oninput = finished.onchange = refresh
 
   async function read(path) {
-    const response = await fetch('/api/' + path)
+    const response = await fetch('/api/' + path, {signal: AbortSignal.timeout(10000)})
     if (response.status === 404) throw new Error('No longer in the registry')
     if (!response.ok) throw new Error('Monitor unavailable')
     return response.json()
@@ -379,7 +384,7 @@ function navigate() {
       if (run?.isFinal) return
     } catch (error) {
       $('#connection').textContent = 'Updates paused'
-      $('#errors').textContent = error.message
+      $('#errors').textContent = error.name === 'TimeoutError' ? 'Monitor request timed out. Retrying…' : error.message
       if (error.message === 'No longer in the registry') return
     }
     setTimeout(poll, refreshMs)

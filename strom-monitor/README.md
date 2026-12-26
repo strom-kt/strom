@@ -57,28 +57,45 @@ suspend fun runExports(pipeline: Dag) {
 ```
 
 The server binds to `127.0.0.1` on a free port by default. Use
-`StromMonitor(registry, port = 8080)` for a fixed port. Anyone with local
-access can read names and failure messages. The monitor has no authentication;
-don't expose it publicly. Closing it leaves executions and the registry alone.
+`StromMonitor(registry, port = 8080)` for a fixed port. A local tunnel can use
+a different port. For example, if you forward local port 9000 to the monitor's
+port 8080, open `http://localhost:9000/`. The monitor accepts only `localhost`,
+`127.0.0.1` and `[::1]` in the Host header. It still listens on IPv4 loopback only.
+
+Anyone with local access can read names and failure messages. The monitor has
+no authentication; don't expose it publicly. Closing it leaves executions and
+the registry alone.
 
 ## Inspect an execution or blueprint
 
 - **Executions** shows active runs first. Select **Include finished** for retained
   successes, failures and cancellations. Select a name or ID for the execution
   diagram, or **View blueprint** for the static configuration. The
-  browser refreshes every two seconds until it receives the final snapshot. Short runs
-  may finish between refreshes.
+  browser refreshes every two seconds until it receives the final snapshot.
+  If a request times out after ten seconds, the browser retries. Short runs may
+  finish between refreshes.
 - **Blueprints** groups runs by declaration ID, even when names match. Select a
   name for the static diagram, Mermaid source and all its registered runs.
 - Select a stage to inspect workers and pending operations. Select a channel for
   producers, consumers, estimated depth and pending cleanup. Orange means a sender
   is waiting. A single snapshot cannot tell you whether the pipeline is stuck.
 
+The monitor takes live snapshots only when someone requests execution details.
+Lists and blueprint pages use registry summaries. Viewers of the same execution
+share a response for up to one second. Completion and eviction take effect on
+the next request, even within that second. Other snapshot consumers such as
+Micrometer sample independently.
+
 Execution diagrams show how many messages per second each stage receives (`in`)
 and emits (`out`) across all workers and ports. A batch counts as one message,
 so a stage grouping 20 items at a time might show `100 in · 5 out`. Once a
 stage finishes, its label shows only its name. Select it to see counts and
 rates for each input and output.
+
+Each running worker shows the time since its last transfer or, before its first
+transfer, the time since it started. Compare workers in the same stage: one may
+be waiting on an HTTP request while the others keep moving. A long gap can also
+mean the worker is processing a large batch.
 
 Channels show their receive rate until they close and drain. Select a channel
 to compare send and receive rates, even after it closes.

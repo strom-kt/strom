@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import strom.ExecutionRegistry
 import strom.dag
+import java.net.Socket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -15,18 +16,42 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TestTimeSource
 
 class StromMonitorTest {
     @Test
-    fun `a blueprint is available until its last registered run expires`() = runTest {
+    fun `a stalled client does not block requests through loopback ports`() {
+        StromMonitor(ExecutionRegistry()).use { monitor ->
+            val port = URI(monitor.url).port
+            fun connect() = Socket("127.0.0.1", port).apply { soTimeout = 3000 }
+            fun status(host: String) = connect().use { socket ->
+                socket.getOutputStream().write("GET / HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray())
+                socket.getInputStream().bufferedReader().readLine().split(' ')[1].toInt()
+            }
+            connect().use { stalled ->
+                stalled.getOutputStream().write("GET / HTTP/1.1\r\n".toByteArray())
+                assertEquals(200, status("127.0.0.1:$port"))
+                assertEquals(200, status("localhost:9000"))
+                assertEquals(200, status("127.0.0.1:9000"))
+                assertEquals(200, status("[::1]"))
+                assertEquals(403, status("localhost.example:$port"))
+                assertEquals(403, status("127.0.0.1:9000@example.org"))
+            }
+        }
+    }
+
+    @Test
+    fun `viewers share a live response until refresh, completion or eviction`() = runTest {
         val registry = ExecutionRegistry(maxRetainedExecutions = 1)
+        val clock = TestTimeSource()
         val release = CompletableDeferred<Unit>()
         val pipeline = dag("report") {
             stage("write") {
                 work { release.await() }
             }
         }
-        StromMonitor(registry).use { monitor ->
+        StromMonitor(registry, 0, clock).use { monitor ->
             val client = HttpClient.newHttpClient()
             fun get(path: String) = client.send(
                 HttpRequest.newBuilder(URI(monitor.url + path)).build(), BodyHandlers.ofString(),
@@ -46,7 +71,15 @@ class StromMonitorTest {
             assertEquals("RUNNING", row["status"].asString)
             assertFalse(row["hasCleanupFailures"].asBoolean)
             val detail = "api/executions/${execution.id}"
-            assertFalse(JsonParser.parseString(get(detail).body()).asJsonObject["isFinal"].asBoolean)
+            val viewers = List(8) {
+                client.sendAsync(HttpRequest.newBuilder(URI(monitor.url + detail)).build(), BodyHandlers.ofString())
+            }
+            val shared = viewers.map { it.join().body() }.distinct().single()
+            assertFalse(JsonParser.parseString(shared).asJsonObject["isFinal"].asBoolean)
+            clock += 999.milliseconds
+            assertEquals(shared, get(detail).body())
+            clock += 1.milliseconds
+            assertTrue(shared != get(detail).body())
             release.complete(Unit)
             execution.await()
             assertEquals(pipeline.toMermaid(), JsonParser.parseString(get(blueprint).body()).asJsonObject["mermaid"].asString)
