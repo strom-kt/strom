@@ -92,7 +92,7 @@ class PipelineMonitor(applicationScope: CoroutineScope, meters: MeterRegistry) {
 }
 ```
 
-Call `monitor.runTwice(pipeline)` with the [two-stage pipeline](../README.md#1-example-simple-dag-with-2-stages-and-1-channel).
+Call `monitor.runTwice(pipeline)` with the [two-stage pipeline](../README.md#example-1-simple-dag-with-2-stages-and-1-channel).
 Handle pipeline failures at the call site. Call `monitor.shutdown()` separately
 at application shutdown, after all runs finish and before cancelling the scope.
 Shutdown can throw a monitoring error, so don't put it in a run's `finally` block.

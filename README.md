@@ -55,7 +55,7 @@ dependencies {
 }
 ```
 
-## 1. Example: Simple DAG with 2 stages and 1 channel
+## Example 1: Simple DAG with 2 stages and 1 channel
 
 `read` sends three product IDs to `save`, which simulates a database write
 for each ID. Both stages share `idsChannel`. Each names its end `ids`: `to(idsChannel)`
@@ -89,7 +89,8 @@ val pipeline = dag("products") {
 }
 
 suspend fun main() {
-    println(pipeline.run().format())
+    val snapshot = pipeline.run()
+    println(snapshot.format())
 }
 ```
 
@@ -129,10 +130,23 @@ Caused by: java.lang.IllegalStateException: Unknown product 2
     ...
 ```
 
-For live snapshots, cancellation and concurrent executions, see the
-[execution guide](strom-core/README.md).
+**Live snapshots.** To inspect a run before waiting for it to finish, replace
+`main` with this version. `snapshot()` captures the current state, while
+`await()` returns the final snapshot on success.
 
-## 2. Example: DAG with branching, merging and batching
+```kotlin
+suspend fun main() = kotlinx.coroutines.coroutineScope {
+    val execution = pipeline.start(this)
+    println(execution.snapshot().format())
+    val finalSnapshot = execution.await()
+    println(finalSnapshot.format())
+}
+```
+
+See the [execution guide](strom-core/README.md#inspect-or-cancel-a-running-execution)
+for cancellation and concurrent runs.
+
+## Example 2: DAG with branching, merging and batching
 
 The `lookup` stage routes items down two paths that merge at the `products` channel.
 Cache hits go there directly. For misses, `fetch` retrieves up to three products
@@ -145,14 +159,21 @@ lookup ── hits ────────────────────�
 ```
 
 ```kotlin
+import kotlinx.coroutines.delay
 import strom.Batch
 import strom.dag
 
-fun catalog(
-    cache: Map<Int, String>,
-    fetch: suspend (List<Int>) -> List<String>,
-    process: suspend (List<String>) -> Unit,
-) = dag("catalog") {
+class ProductClient {
+    suspend fun fetch(ids: List<Int>): List<String> {
+        delay(50) // Simulate an HTTP request.
+        return ids.map { "Product $it" }
+    }
+}
+
+val client = ProductClient()
+val cache = mapOf(1 to "Apple", 4 to "Pear")
+
+val catalog = dag("catalog") {
     val missesChannel = channel<Int>("misses")
     val requestsChannel = channel<List<Int>>("requests")
     val productsChannel = channel<String>("products")
@@ -180,7 +201,8 @@ fun catalog(
         val products = to(productsChannel)
         work {
             for (ids in requests) {
-                for (name in fetch(ids)) {
+                val names = client.fetch(ids)
+                for (name in names) {
                     products.send(name)
                 }
             }
@@ -193,75 +215,21 @@ fun catalog(
         val batches = from(batchesChannel)
         work {
             for (batch in batches) {
-                process(batch)
+                println(batch)
             }
         }
     }
 }
 
 suspend fun main() {
-    catalog(
-        cache = mapOf(1 to "Apple", 4 to "Pear"),
-        fetch = { ids ->
-            ids.map {
-                "Product $it"
-            }
-        },
-        process = { batch ->
-            println(batch)
-        },
-    ).run()
+    catalog.run()
 }
 ```
 
-With two hits, the fetch workers share two requests of sizes 3 and 2. With
-`emptyMap()`, they share three requests of sizes 3, 3 and 1. Both runs process
-4 then 3 products. Order can vary. `products` stays open until lookup and both
-fetch workers finish, then `Batch` flushes the remainder.
-
-## 3. Example: Reusable stage with Spring Boot
-
-Move the fetch loop into a bean. Inject a `ProductClient` whose `fetch` method
-accepts a list of IDs and returns product names. Pass the ports when wiring the stage.
-
-```kotlin
-import org.springframework.stereotype.Component
-import strom.Input
-import strom.Output
-import strom.Stage
-
-@Component
-class ProductFetcher(private val client: ProductClient) {
-    fun downloadProductNames(
-        requests: Input<List<Int>>,
-        products: Output<String>,
-    ) = Stage {
-        work {
-            for (ids in requests) {
-                for (name in client.fetch(ids)) {
-                    products.send(name)
-                }
-            }
-        }
-    }
-}
-```
-
-Inject `productFetcher` into the pipeline builder and replace the `fetch` stage:
-
-```kotlin
-stage("fetch", workers = 2) {
-    productFetcher.downloadProductNames(
-        requests = from(requestsChannel),
-        products = to(productsChannel),
-    )
-}
-```
-
-Strom calls `downloadProductNames` once during wiring. Each execution initializes
-the returned `Stage` and runs `work` once per worker. The singleton client must
-support concurrent calls across runs.
-Without Spring, construct `ProductFetcher(client)` directly.
+Two cache hits leave five IDs to fetch in requests of three and two. Both
+workers share the client declared outside the DAG, so it must support concurrent
+calls. The `products` channel stays open until `lookup` and both `fetch` workers
+finish. `process` prints four products, then the remaining three. Order can vary.
 
 ## Further reading
 

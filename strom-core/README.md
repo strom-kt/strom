@@ -545,7 +545,7 @@ same for timed and full batches.
 ## How do I merge inputs safely?
 
 If both producers emit the same type, they can send to one channel, as `lookup`
-and `fetch` do in the [catalog example](../README.md#2-example-dag-with-branching-merging-and-batching).
+and `fetch` do in the [catalog example](../README.md#example-2-dag-with-branching-merging-and-batching).
 The consumer reads one stream until both producers finish.
 
 With **two separate inputs**, reading one to exhaustion before starting the other
