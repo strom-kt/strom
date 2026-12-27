@@ -15,11 +15,7 @@ const active = run => ['RUNNING', 'PENDING'].includes(run.status)
 const badge = (state, label = state[0] + state.slice(1).toLowerCase()) =>
   `<span class="badge" data-state="${state}">${label}</span>`
 
-mermaid.initialize({
-  startOnLoad: false, securityLevel: 'strict', htmlLabels: false, theme: 'base', suppressErrorRendering: true,
-  themeVariables: { fontFamily: 'system-ui', fontSize: '14px', clusterBkg: '#f1f6fa', clusterBorder: '#cbdce8', lineColor: '#8196a5' },
-  flowchart: { rankSpacing: 28, nodeSpacing: 36, padding: 12, subGraphTitleMargin: { bottom: 12 } },
-})
+const mermaidUrl = document.currentScript.dataset.mermaid
 
 function duration(run) {
   if (!run.startedAt) return '—'
@@ -195,6 +191,18 @@ async function diagram(blueprint, live) {
   const all = [...nodes, ...topology.channels]
   let elements
   try {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      script.src = mermaidUrl
+      script.onload = resolve
+      script.onerror = reject
+      document.head.append(script)
+    })
+    mermaid.initialize({
+      startOnLoad: false, securityLevel: 'strict', htmlLabels: false, theme: 'base', suppressErrorRendering: true,
+      themeVariables: { fontFamily: 'system-ui', fontSize: '14px', clusterBkg: '#f1f6fa', clusterBorder: '#cbdce8', lineColor: '#8196a5' },
+      flowchart: { rankSpacing: 28, nodeSpacing: 36, padding: 12, subGraphTitleMargin: { bottom: 12 } },
+    })
     const { svg } = await mermaid.render(`diagram-${topology.id}`, source)
     $('#graph').innerHTML = svg
     // SVG labels can contain literal Mermaid entity codes. Decode into text, never markup.

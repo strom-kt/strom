@@ -10,6 +10,8 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse.BodyHandlers
+import java.security.MessageDigest
+import java.util.HexFormat
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -30,10 +32,10 @@ class StromMonitorTest {
             val page = dashboard.get(path)
             assertEquals(200, page.status)
             assertContains(page.headers.getValue("Content-Security-Policy"), "frame-ancestors 'none'")
-            assertContains(page.body.decodeToString(), "src=\"/ops/strom/monitor.js\"")
+            assertEquals("no-store", page.headers["Cache-Control"])
+            assertContains(page.body.decodeToString(), "src=\"/ops/strom/assets/")
             assertContains(page.body.decodeToString(), "href=\"/ops/strom/blueprints\"")
         }
-        assertEquals("text/css; charset=utf-8", dashboard.get("/ops/strom/monitor.css").headers["Content-Type"])
         val path = "/ops/strom/api/executions/${run.id}"
         val detail = dashboard.get(path)
         assertEquals("no-store", detail.headers["Cache-Control"])
@@ -45,6 +47,29 @@ class StromMonitorTest {
             assertEquals(404, dashboard.get(outside).status)
         }
         assertFailsWith<IllegalArgumentException> { StromDashboard(registry, "//another-host") }
+    }
+
+    @Test
+    fun `only matching content hashes receive immutable cache headers`() {
+        val dashboard = StromDashboard(ExecutionRegistry(), "/ops/strom")
+        val html = dashboard.get("/ops/strom").body.decodeToString()
+        val paths = Regex("/ops/strom/assets/[^\"]+").findAll(html).map { it.value }.toList()
+        assertEquals(setOf("monitor.css", "monitor.js", "mermaid.min.js"), paths.map { it.substringAfterLast('/') }.toSet())
+        for (path in paths) {
+            val asset = dashboard.get(path)
+            assertEquals(200, asset.status)
+            assertContains(asset.headers.getValue("Cache-Control"), "immutable")
+            val type = if (path.endsWith(".css")) "text/css" else "text/javascript"
+            assertEquals("$type; charset=utf-8", asset.headers["Content-Type"])
+            val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(asset.body))
+            assertContains(path, "/$hash/")
+            val stale = dashboard.get(path.replace(hash, "stale"))
+            assertEquals(404, stale.status)
+            assertEquals("no-store", stale.headers["Cache-Control"])
+            val first = asset.body.first()
+            asset.body[0] = 0
+            assertEquals(first, dashboard.get(path).body.first())
+        }
     }
 
     @Test
@@ -84,8 +109,8 @@ class StromMonitorTest {
                 HttpRequest.newBuilder(URI(monitor.url + path)).build(), BodyHandlers.ofString(),
             )
             val blueprint = "api/blueprints/${pipeline.id}"
-            assertContains(get("").body(), "/mermaid.min.js")
-            assertEquals(200, get("mermaid.min.js").statusCode())
+            val mermaid = get("").body().substringAfter("data-mermaid=\"/").substringBefore('"')
+            assertEquals(200, get(mermaid).statusCode())
             assertEquals(404, get(blueprint).statusCode())
             val execution = pipeline.start(this, registry)
             testScheduler.runCurrent()

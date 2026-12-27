@@ -74,6 +74,10 @@ to serve the same UI and JSON API on an existing server. It opens no port,
 starts no threads and needs no `close()`. Share one instance across requests
 so viewers share the snapshot cache.
 
+The browser loads Mermaid only when it needs a diagram. It can reuse scripts
+and styles for a year because their URLs change with their contents. HTML and
+API responses use `Cache-Control: no-store`. Preserve these headers when embedding.
+
 **Protect the entire mount**, including `/api`, with your application's access
 controls. The embedded dashboard relies on your server for authentication,
 authorization and Host checks. Failure messages can contain sensitive data.
@@ -116,13 +120,16 @@ import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import strom.ExecutionRegistry
 import strom.monitor.StromDashboard
 
 fun Route.monitor(registry: ExecutionRegistry) {
     val dashboard = StromDashboard(registry, mountPath = "/ops/strom")
     get("/ops/strom/{path...}") {
-        val result = dashboard.get(call.request.path())
+        val path = call.request.path()
+        val result = withContext(Dispatchers.Default) { dashboard.get(path) }
         for ((name, value) in result.headers) {
             if (name != HttpHeaders.ContentType) call.response.header(name, value)
         }

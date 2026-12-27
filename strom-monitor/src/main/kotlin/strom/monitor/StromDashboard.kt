@@ -4,10 +4,25 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonPrimitive
 import com.google.gson.JsonSerializer
 import strom.ExecutionRegistry
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.HexFormat
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
+
+private object Assets {
+    private val files = listOf("monitor.css", "monitor.js", "mermaid.min.js").associate { name ->
+        val bytes = checkNotNull(javaClass.getResource(name)).readBytes()
+        val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        "/assets/$hash/$name" to bytes
+    }
+    val template = files.keys.fold(checkNotNull(javaClass.getResource("index.html")).readText()) { html, path ->
+        html.replace("{{${path.substringAfterLast('/')}}}", path)
+    }
+
+    fun read(path: String): ByteArray? = files[path]?.copyOf()
+}
 
 /** Forward [status], [headers] (including Content-Type) and the raw [body] to the HTTP client. */
 public class DashboardResponse internal constructor(
@@ -41,6 +56,7 @@ public class StromDashboard internal constructor(
         Instant::class.java, JsonSerializer<Instant> { instant, _, _ -> JsonPrimitive(instant.toString()) },
     ).create()
     private val responses = linkedMapOf<UUID, Response>()
+    private val page by lazy { Assets.template.replace("{{mount}}", prefix) }
 
     private inner class Response(id: UUID, val isFinal: Boolean) {
         val created = clock.markNow()
@@ -53,13 +69,11 @@ public class StromDashboard internal constructor(
         val route = path.removePrefix(prefix)
         return when {
             route == "" || route == "/" || route == "/executions" || route == "/blueprints" ||
-                route.substringBeforeLast('/') in listOf("/executions", "/blueprints") -> {
-                val html = javaClass.getResource("index.html")?.readText()?.replace("{{mount}}", prefix)
-                reply("text/html", html?.toByteArray())
-            }
-            route == "/monitor.css" || route == "/monitor.js" || route == "/mermaid.min.js" -> {
+                route.substringBeforeLast('/') in listOf("/executions", "/blueprints") ->
+                reply("text/html", page.toByteArray())
+            route.startsWith("/assets/") -> {
                 val type = if (route.endsWith(".css")) "text/css" else "text/javascript"
-                reply(type, javaClass.getResource(route.drop(1))?.readBytes())
+                reply(type, Assets.read(route), immutable = true)
             }
             route.startsWith("/api/executions/") -> {
                 val id = route.removePrefix("/api/executions/").toUuid()
@@ -69,13 +83,13 @@ public class StromDashboard internal constructor(
         }
     }
 
-    private fun reply(type: String, body: ByteArray?) = DashboardResponse(
+    private fun reply(type: String, body: ByteArray?, immutable: Boolean = false) = DashboardResponse(
         if (body == null) 404 else 200,
         mapOf(
             "Content-Type" to "$type; charset=utf-8",
             "Content-Security-Policy" to "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
             "X-Content-Type-Options" to "nosniff",
-            "Cache-Control" to "no-store",
+            "Cache-Control" to if (immutable && body != null) "private, max-age=31536000, immutable" else "no-store",
         ),
         body ?: byteArrayOf(),
     )
