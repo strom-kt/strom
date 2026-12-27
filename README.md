@@ -6,38 +6,25 @@
 [![Build](https://github.com/strom-kt/strom/actions/workflows/build.yml/badge.svg)](https://github.com/strom-kt/strom/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/strom-kt/strom/blob/main/LICENSE)
 
-Strom is a Kotlin library for processing large datasets in stages. It prioritizes
-throughput over low latency for individual items. For example, you can stream
-millions of product IDs from a database, fetch details over HTTP and write the
-results in batches without loading the whole catalog into memory.
+Strom is a Kotlin library for high-throughput data pipelines. Stream millions
+of product IDs from a database, fetch details over HTTP and write the results
+in batches without loading the whole catalog into memory.
 
 Connect stages with typed, bounded channels to form a directed acyclic graph
-(DAG). Tune each stage independently: run more workers to overlap HTTP requests,
-adjust batch sizes for database writes and choose how much to buffer between
-stages. When a buffer fills, producers suspend until consumers make room.
-This backpressure lets each stage run as fast as downstream capacity allows.
-
-Strom runs the graph in your Kotlin coroutine scope. You can [choose a dispatcher](strom-core/README.md#choose-a-dispatcher)
-for a whole DAG or a single stage. Execution snapshots help you find bottlenecks
-without a separate execution engine or monitoring backend.
-
-`pipeline.toMermaid()` generates a flowchart without running the DAG.
-The optional [Strom Monitor](strom-monitor/README.md) shows the same graph with
-live throughput. Select a stage or channel for worker counts or queue depths.
-After the run, inspect where workers spent their time and which buffers filled up.
+(DAG). Tune each stage independently: run more workers to overlap HTTP requests
+or batch writes to reduce database calls. The pipeline runs in your coroutine
+scope. Execution snapshots help you spot bottlenecks as it runs.
 
 ## Execution guarantees
 
-- `dag()` wires and [validates the graph](strom-core/README.md#what-does-strom-check-before-execution) synchronously, once. `pipeline.format()` shows the topology without starting a run.
-- Strom never runs a partially built graph. If a stage, channel or nested DAG declaration throws, catching the exception outside that declaration cannot make the graph runnable.
-- Strom reports cycles by stage and channel. Even an acyclic graph can [deadlock when reading multiple inputs](strom-core/README.md#how-do-i-merge-inputs-safely).
-- Each execution reuses the immutable topology with fresh queues and initializes each stage once before its workers start. [Where you create mutable state](strom-core/README.md#where-should-mutable-state-live) determines which workers and runs share it.
-- Declare a [per-run resource](strom-core/README.md#dag-stage-and-worker-cleanup) in `dag` or `stage`. Cleanup runs from workers up through stages and DAGs.
-- Workers compete for items. Each delivered item goes to one consumer, even when several stages read from the same channel.
-- A full buffer suspends sends until space becomes available. After all producers finish successfully, Strom closes the channel so consumers can drain it.
-- An unhandled worker failure cancels the rest of the execution, including nested DAGs. Cancellation does not guarantee a final drain.
-- Execution snapshots expose queue depths, pending operations, worker transfer counts and the first failure Strom observed.
-- If a cleanup callback throws, Strom records the failure in `snapshot.cleanupFailures` and continues with the remaining callbacks. Ordinary cleanup exceptions can occur even on successful runs.
+- `dag()` validates the wiring once. You can run the same blueprint concurrently. Each run gets fresh queues and per-run resources.
+- Each delivered item goes to one consumer, even when several workers or stages share a channel.
+- A full channel suspends senders until consumers make room. When all producers finish successfully, the channel closes and consumers can drain it.
+- An unhandled worker failure cancels the entire run. Cancellation does not guarantee that buffered items will be processed.
+- Strom runs registered cleanup callbacks on success, failure and cancellation. It records cleanup failures in the execution snapshot.
+
+See the [core guide](strom-core/README.md) for [wiring checks](strom-core/README.md#what-does-strom-check-before-execution),
+[shared state](strom-core/README.md#where-should-mutable-state-live) and [resource cleanup](strom-core/README.md#dag-stage-and-worker-cleanup).
 
 ## Installation
 
@@ -58,11 +45,6 @@ dependencies {
     implementation("io.github.strom-kt:strom-micrometer:0.4.0")
 }
 ```
-
-**Unreleased (0.5.0-SNAPSHOT):** This checkout also supports [timed batches](strom-core/README.md#how-long-does-a-batch-wait),
-[stage progress](strom-core/README.md#how-much-work-is-left) and
-[serving the dashboard from your own server](strom-monitor/README.md#use-your-own-web-server). These APIs aren't in 0.4.0.
-To see progress locally, [run the catalog example](strom-monitor/README.md#try-the-catalog-export).
 
 ## 1. Example: Simple DAG with 2 stages and 1 channel
 
@@ -90,9 +72,7 @@ val pipeline = dag("products") {
         val ids = from(idsChannel)
         work {
             for (id in ids) {
-                // if (id == 2) {
-                //     error("Unknown product $id")
-                // }
+                // if (id == 2) error("Unknown product $id")
                 delay(10) // Simulate a database write.
             }
         }
@@ -118,7 +98,7 @@ Channels
   ids  CLOSED  capacity=2  sent=3  received=3
 ```
 
-**Failed run.** Uncomment the `if` block. `save` receives ID 2 but fails
+**Failed run.** Uncomment the `if` line. `save` receives ID 2 but fails
 before writing it. `run()` throws `DagExecutionException`. Its message includes
 the final snapshot, so logging the exception shows where the run failed.
 
@@ -274,65 +254,9 @@ the returned `Stage` and runs `work` once per worker. The singleton client must
 support concurrent calls across runs.
 Without Spring, construct `ProductFetcher(client)` directly.
 
-## 4. Example: Monitoring concurrent runs with strom-micrometer
-
-The optional `strom-micrometer` module includes `strom-core`. Create one collector
-at application startup. Give it your `MeterRegistry` and an application scope
-backed by a `SupervisorJob` so a monitoring failure doesn't cancel pipeline runs.
-
-```kotlin
-import io.micrometer.core.instrument.MeterRegistry
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import strom.Dag
-import strom.ExecutionRegistry
-import strom.micrometer.StromMetrics
-import kotlin.time.Duration.Companion.seconds
-
-class PipelineMonitor(applicationScope: CoroutineScope, meters: MeterRegistry) {
-    private val executions = ExecutionRegistry()
-    private val metrics = StromMetrics(executions, meters, applicationScope)
-    private val reportFailure = CoroutineExceptionHandler { _, failure ->
-        System.err.println("Strom sampling stopped: $failure")
-    }
-    private val sampler = applicationScope.launch(reportFailure) {
-        metrics.collectEvery(15.seconds)
-    }
-
-    suspend fun runTwice(pipeline: Dag) = coroutineScope {
-        repeat(2) {
-            launch {
-                pipeline.run(executions)
-            }
-        }
-    }
-
-    suspend fun shutdown() {
-        metrics.shutdown()
-        sampler.join()
-    }
-}
-```
-
-Call `monitor.runTwice(pipeline)` to run the first example twice concurrently.
-Handle pipeline failures at the call site. Call `monitor.shutdown()` separately
-at application shutdown, after all runs finish and before cancelling the scope.
-Shutdown can throw a monitoring error, so don't put it in a run's `finally` block.
-
-`collectEvery` samples live snapshots immediately and every 15 seconds. Both
-short runs can finish between samples, so `strom.channel.depth` may never
-appear. A separate subscriber records each completion, so after `shutdown()`
-the `strom.execution.duration` timer still counts both runs. Shutdown removes
-live gauges but keeps counters and timers.
-
-Your registry controls export timing.
-
 ## Further reading
 
-- [strom-core](strom-core/README.md): resource ownership, failure handling and diagnosing stalled workers.
-- [strom-micrometer](strom-micrometer/README.md): meter names, aggregation and shutdown.
-- [strom-monitor](strom-monitor/README.md): open the printed Execution URL to follow the export. The dashboard stays available for three minutes after success to inspect throughput and bottlenecks.
-- [Catalog pipeline](example/src/main/kotlin/example/Export.kt) and [runnable example](example/src/main/kotlin/example/Main.kt): run `./gradlew :example:run --args="2 1"` on JDK 17 for two fetch workers and one uploader. Open the printed `/snapshot` URL while the export runs. Look for `catalog/files` at `depth=2/2` with pending sends as the uploader falls behind.
+- [Strom Core](strom-core/README.md): inspect a blueprint, manage resources and diagnose stalled workers.
+- [Strom Monitor](strom-monitor/README.md#try-the-catalog-export): run the [catalog export](example/src/main/kotlin/example/Export.kt) and watch throughput and backpressure in your browser.
+- [Strom Micrometer](strom-micrometer/README.md#monitor-concurrent-runs): export metrics across concurrent runs.
 - [Building and releasing](RELEASING.md) · [MIT license](LICENSE)

@@ -50,6 +50,57 @@ If the completion queue fills (`capacity = 1000` by default), accepted events
 drain and collection stops. `collect`, `collectEvery` and `shutdown` surface
 `SubscriptionOverflowException`. Treat the resulting gap as lost metrics.
 
+## Monitor concurrent runs
+
+Create one `PipelineMonitor` at application startup. Give it your `MeterRegistry`
+and an application scope backed by a `SupervisorJob` so a monitoring failure
+doesn't cancel pipeline runs.
+
+```kotlin
+import io.micrometer.core.instrument.MeterRegistry
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import strom.Dag
+import strom.ExecutionRegistry
+import strom.micrometer.StromMetrics
+import kotlin.time.Duration.Companion.seconds
+
+class PipelineMonitor(applicationScope: CoroutineScope, meters: MeterRegistry) {
+    private val executions = ExecutionRegistry()
+    private val metrics = StromMetrics(executions, meters, applicationScope)
+    private val reportFailure = CoroutineExceptionHandler { _, failure ->
+        System.err.println("Strom sampling stopped: $failure")
+    }
+    private val sampler = applicationScope.launch(reportFailure) {
+        metrics.collectEvery(15.seconds)
+    }
+
+    suspend fun runTwice(pipeline: Dag) = coroutineScope {
+        repeat(2) {
+            launch {
+                pipeline.run(executions)
+            }
+        }
+    }
+
+    suspend fun shutdown() {
+        metrics.shutdown()
+        sampler.join()
+    }
+}
+```
+
+Call `monitor.runTwice(pipeline)` with the [two-stage pipeline](../README.md#1-example-simple-dag-with-2-stages-and-1-channel).
+Handle pipeline failures at the call site. Call `monitor.shutdown()` separately
+at application shutdown, after all runs finish and before cancelling the scope.
+Shutdown can throw a monitoring error, so don't put it in a run's `finally` block.
+
+Both short runs can finish between the 15-second samples, so `strom.channel.depth`
+may never appear. The completion subscriber still records both runs in the
+`strom.execution.duration` timer by the time `shutdown()` returns successfully.
+
 ## Read the meters
 
 Every meter has a `dag` tag. Stage and channel meters also carry the respective
