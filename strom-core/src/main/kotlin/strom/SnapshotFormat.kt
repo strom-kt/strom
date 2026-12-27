@@ -25,7 +25,10 @@ public fun ExecutionSnapshot.format(): String = buildString {
             append("  workers=")
             if (stage.status == Status.RUNNING) append("${stage.activeWorkers}/")
             append("${stage.workers}  received=${stage.received}  emitted=${stage.emitted}")
-            stage.progress?.let { append("  progress=${it.current}/${it.total}") }
+            stage.progress?.let { progress ->
+                append("  progress=${progress.current}")
+                progress.total?.let { append("/$it") }
+            }
             for (worker in stage.workerSnapshots) {
                 if (worker.status != Status.RUNNING) continue
                 append("\n$indent  ${worker.path.substringAfterLast('/')}")

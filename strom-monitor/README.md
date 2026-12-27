@@ -120,8 +120,11 @@ Reduced motion disables the dots. Finished runs and blueprints stay still.
 
 ## Inspect stage progress
 
-**Unreleased (0.5.0-SNAPSHOT).** Select a stage that [reports progress](../strom-core/README.md#how-much-work-is-left)
-to see its current, total and remaining counts across all workers. Here `read`
+**Unreleased (0.5.0-SNAPSHOT).** A stage that [reports progress](../strom-core/README.md#how-much-work-is-left)
+with `addProgress()` shows the count across all workers. Until the stage calls
+`setProgressTotal`, the monitor shows no percentage, bar or remaining count.
+
+Select a stage to see the current count and any reported total. Here `read`
 has finished 2 of 10 files. The 20% bar measures files read, while `23.2 out`
 counts rows emitted per second. Neither tells you how many uploads have finished.
 

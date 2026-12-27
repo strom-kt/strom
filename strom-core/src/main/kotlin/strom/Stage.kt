@@ -38,24 +38,25 @@ public class Resource<T> internal constructor(
 
 internal class DagScope(parent: CleanupScope?) : CleanupScope(parent)
 
-// Keep updates allocation-free and read both counts under the same lock.
+// Keep increments allocation-free and read both counts under the same lock.
 internal class StageProgress {
     private var current = 0L
-    private var total = -1L
+    private var total: Long? = null
+    private var reported = false
 
-    @Synchronized fun set(current: Long, total: Long) {
-        require(current >= 0 && total >= 0) { "Progress counts must be nonnegative" }
-        this.current = current
+    @Synchronized fun setTotal(total: Long) {
+        require(total >= 0) { "Progress total must be nonnegative" }
         this.total = total
+        reported = true
     }
 
     @Synchronized fun add(increment: Long) {
         require(increment >= 0) { "Progress increment must be nonnegative" }
-        check(total >= 0) { "Call setProgress before addProgress" }
         current = Math.addExact(current, increment)
+        reported = true
     }
 
-    @Synchronized fun snapshot(): Progress? = if (total < 0) null else Progress(current, total)
+    @Synchronized fun snapshot(): Progress? = if (reported) Progress(current, total) else null
 }
 
 /** Resources registered here outlive all workers of this stage. */
@@ -67,14 +68,13 @@ public class StageScope internal constructor(
     private val definition = WorkDefinition<Work>(path)
 
     /**
-     * Atomically replace this stage's [NodeSnapshot.progress] for the current execution.
-     * Both counts must be nonnegative. [current] may exceed [total] if the estimate was low.
-     * Initialize once before [work] so concurrent workers can call [WorkerScope.addProgress].
+     * Set or revise the nonnegative total for this stage execution without changing the count.
+     * The count may exceed [total] if the estimate was low.
      */
-    public fun setProgress(current: Long, total: Long): Unit = progress.set(current, total)
+    public fun setProgressTotal(total: Long): Unit = progress.setTotal(total)
 
-    /** Atomically advance this stage's count by a nonnegative amount after [setProgress]. */
-    public fun addProgress(increment: Long = 1): Unit = progress.add(increment)
+    /** Atomically advance this stage's shared count by a nonnegative amount, even without a total. */
+    public fun addProgress(increment: Long = 1L): Unit = progress.add(increment)
 
     internal suspend fun initialize(stage: Stage): Work = definition.verify(with(stage) { initialize() })
 
@@ -83,16 +83,15 @@ public class StageScope internal constructor(
 
 /** Each worker has its own cleanup stack. */
 public class WorkerScope internal constructor(private val stage: StageScope) : CleanupScope(stage) {
-    /** Like [StageScope.setProgress], replace both counts for the whole stage, including other workers' updates. */
-    public fun setProgress(current: Long, total: Long): Unit = stage.setProgress(current, total)
+    /** Set or revise the nonnegative total for all workers without resetting their shared count. */
+    public fun setProgressTotal(total: Long): Unit = stage.setProgressTotal(total)
 
     /**
-     * Atomically advance the shared count by [increment] (default 1).
-     * @throws IllegalStateException if no one has called [setProgress] for this stage execution.
+     * Atomically advance the shared count by [increment] (default 1). No total is required.
      * @throws IllegalArgumentException if [increment] is negative.
      * @throws ArithmeticException if the result exceeds [Long.MAX_VALUE].
      */
-    public fun addProgress(increment: Long = 1): Unit = stage.addProgress(increment)
+    public fun addProgress(increment: Long = 1L): Unit = stage.addProgress(increment)
 }
 
 /** Cleanup operations for the current resource owner. */

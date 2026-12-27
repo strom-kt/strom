@@ -78,7 +78,7 @@ return to zero on the next sample without matching activity. Ages are seconds.
 | `strom.channel.send.age.max`, `strom.channel.receive.age.max` | Age of the oldest pending operation in each direction. |
 
 The `progress.age.max` gauges measure channel activity. [Stage progress](../strom-core/README.md#how-much-work-is-left)
-reported with `setProgress` or `addProgress` doesn't reset those ages or create
+reported with `setProgressTotal` or `addProgress` doesn't reset those ages or create
 additional meters.
 
 A sustained full buffer with an aging send suggests backpressure. Inspect the

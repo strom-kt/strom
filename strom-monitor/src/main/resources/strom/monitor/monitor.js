@@ -125,6 +125,7 @@ function breakdown(item, times = item.workers ? item.workerSnapshots.map(w => w.
 }
 
 function progressLabel({current, total}) {
+  if (total == null) return current.toLocaleString('en-US')
   return total ? `${(100 * current / total).toLocaleString('en-US', {maximumFractionDigits: 1})}%` : `${current} / 0`
 }
 
@@ -134,8 +135,11 @@ function inspect(item, live, bottlenecks) {
   ]
   if (item.progress) {
     const {current, total} = item.progress
-    rows.push(['Progress', progressLabel(item.progress)], ['Current', current.toLocaleString('en-US')],
-      ['Total', total.toLocaleString('en-US')], ['Remaining', Math.max(0, total - current).toLocaleString('en-US')])
+    rows.push(['Progress', progressLabel(item.progress)])
+    if (total != null) {
+      rows.push(['Current', current.toLocaleString('en-US')], ['Total', total.toLocaleString('en-US')],
+        ['Remaining', Math.max(0, total - current).toLocaleString('en-US')])
+    }
   }
   if (bottlenecks) {
     for (const part of item.parts) rows.push([part.label, `${elapsed(part.nanos)} · ${part.share}`])

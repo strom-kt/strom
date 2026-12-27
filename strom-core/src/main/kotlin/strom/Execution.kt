@@ -254,8 +254,8 @@ public enum class ChannelStatus { OPEN, DRAINING, CLOSED, CANCELLED }
 public class StageExecutionException(public val stagePath: String, cause: CancellationException) :
     IllegalStateException("Stage $stagePath threw a cancellation exception while active", cause)
 
-/** Application-reported work for one stage execution. [current] can exceed an estimated [total]. */
-public data class Progress(val current: Long, val total: Long)
+/** Work reported across one stage's workers. [total] is null until set and may be less than [current]. */
+public data class Progress(val current: Long, val total: Long?)
 
 public data class NodeSnapshot(
     val path: String,
@@ -267,7 +267,7 @@ public data class NodeSnapshot(
     val received: Long,
     val emitted: Long,
     val children: List<NodeSnapshot>,
-    /** Latest channel transfer in this stage or its descendants. Reports to [StageScope.setProgress] do not change it. */
+    /** Latest channel transfer in this stage or its descendants. Reporting [progress] does not change it. */
     val lastProgressAt: Instant?,
     val workerSnapshots: List<WorkerSnapshot> = emptyList(),
     /** Messages taken by this stage across all workers, keyed by full input channel path. */

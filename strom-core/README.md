@@ -832,9 +832,13 @@ point for investigation, not a guarantee of chronological order.
 
 **Unreleased (0.5.0-SNAPSHOT).**
 
-When a stage knows its workload, report progress in its own units, such as
-files, rows or bytes. Initialize the count once in `Stage` before the workers
-start. Each `addProgress()` advances the same counter for this execution:
+Call `addProgress()` to count completed files, rows or other units of work.
+All workers of a stage share one counter per execution. You can start counting
+without knowing the total. For example, `addProgress(page.size.toLong())`
+counts the rows in a page even if the source never reports a page count.
+
+If you know the total, call `setProgressTotal` to show a percentage in Strom
+Monitor. Here ten workers count files rather than the rows they emit:
 
 ```kotlin
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -845,7 +849,7 @@ stage("read", workers = 10) {
     val rows = to(rowsChannel)
     Stage {
         val files = ConcurrentLinkedQueue(inputFiles)
-        setProgress(current = 0, total = files.size.toLong())
+        setProgressTotal(files.size.toLong())
         work {
             while (true) {
                 val file = files.poll() ?: break
@@ -857,15 +861,14 @@ stage("read", workers = 10) {
 }
 ```
 
-Both functions are available in `Stage` and `work`. A single worker can call
-`setProgress` directly in `work`. It atomically replaces both counts, so avoid
-resetting the counter in each worker. Use `addProgress(page.size.toLong())`
-to count a page at a time. Increments require a prior `setProgress` and all
-values must be nonnegative. The total can change and the count can exceed it.
+Both functions are available in `Stage` and `work`. Setting or revising the
+total never resets the count. Totals and increments must be nonnegative, but
+the count can exceed an estimate.
 
 `snapshot.root.child("read").progress` is `null` until the first report of
-each run. After two of ten files, it holds `Progress(current=2, total=10)`
-and `snapshot.format()` shows `progress=2/10`. The [Monitor](../strom-monitor/README.md#inspect-stage-progress)
+each run. Without a total, two increments give `Progress(current=2, total=null)`
+and `snapshot.format()` shows `progress=2`. Calling `setProgressTotal(10)`
+changes the display to `progress=2/10`. The [Monitor](../strom-monitor/README.md#inspect-stage-progress)
 shows 20% for `read`, even if downstream stages still have work to do.
 The final snapshot keeps the last reported values on success, failure or
 cancellation. Reporting progress doesn't change `lastProgressAt`, which tracks

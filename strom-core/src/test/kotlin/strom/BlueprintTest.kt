@@ -22,9 +22,10 @@ class BlueprintTest {
         val pipeline = dag("export", dispatcher = Dispatchers.Default) {
             stage("read", workers = 10) {
                 Stage {
-                    setProgress(0, 9_000)
+                    setProgressTotal(0)
                     work {
                         repeat(1_000) { addProgress() }
+                        setProgressTotal(9_000)
                     }
                 }
             }
@@ -40,18 +41,18 @@ class BlueprintTest {
     }
 
     @Test
-    fun `reported progress can be revised and survives cancellation`() = runTest {
+    fun `adding or revising a total preserves progress through cancellation`() = runTest {
         val resume = CompletableDeferred<Unit>()
         val run = dag("export") {
             stage("read") {
                 work {
-                    assertFailsWith<IllegalStateException> { addProgress() }
-                    assertFailsWith<IllegalArgumentException> { setProgress(0, -1) }
-                    setProgress(0, 0)
+                    addProgress(2)
                     resume.await()
-                    setProgress(2, 12)
+                    assertFailsWith<IllegalArgumentException> { setProgressTotal(-1) }
+                    setProgressTotal(10)
                     assertFailsWith<IllegalArgumentException> { addProgress(-1) }
                     addProgress(5)
+                    setProgressTotal(12)
                     awaitCancellation()
                 }
             }
@@ -62,8 +63,18 @@ class BlueprintTest {
         testScheduler.runCurrent()
         run.cancel()
         assertFailsWith<CancellationException> { run.await() }
-        assertEquals(Progress(0, 0), before.root.child("read").progress)
+        assertEquals(Progress(2, null), before.root.child("read").progress)
         assertEquals(Progress(7, 12), run.snapshot().root.child("read").progress)
+    }
+
+    @Test
+    fun `reporting zero work distinguishes unknown and zero totals`() = runTest {
+        val root = dag("empty") {
+            stage("unknown") { work { addProgress(0) } }
+            stage("known") { work { setProgressTotal(0) } }
+        }.run().root
+        assertEquals(Progress(0, null), root.child("unknown").progress)
+        assertEquals(Progress(0, 0), root.child("known").progress)
     }
 
     @Test
