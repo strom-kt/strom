@@ -160,6 +160,10 @@ suspend fun main() = kotlinx.coroutines.coroutineScope {
 
 ![The save stage receives 20 IDs, then the final snapshot shows both stages completed.](docs/live-snapshots.gif)
 
+In 0.5.0-SNAPSHOT (unreleased), a stage can call `setProgressTotal(total)`
+when it knows the total and `addProgress()` after each completed item. The
+progress bar can then read both counts from the [stage snapshot](strom-core/README.md#how-much-work-is-left).
+
 See the [execution guide](strom-core/README.md#inspect-or-cancel-a-running-execution)
 for cancellation and concurrent runs.
 
