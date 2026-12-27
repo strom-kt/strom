@@ -41,7 +41,7 @@ Strom requires Java 17 or later. To install it from Maven Central, add this to `
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-core:0.4.0")
+    implementation("io.github.strom-kt:strom-core:0.5.0")
 }
 ```
 
@@ -50,8 +50,8 @@ below. Each includes `strom-core`, so you can omit the separate core dependency.
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-monitor:0.4.0")
-    implementation("io.github.strom-kt:strom-micrometer:0.4.0")
+    implementation("io.github.strom-kt:strom-monitor:0.5.0")
+    implementation("io.github.strom-kt:strom-micrometer:0.5.0")
 }
 ```
 
@@ -66,13 +66,15 @@ import kotlinx.coroutines.delay
 import strom.dag
 import strom.format
 
+val productIds = 1..3
+
 val pipeline = dag("products") {
     val idsChannel = channel<Int>("ids", capacity = 2)
 
     stage("read") {
         val ids = to(idsChannel)
         work {
-            for (id in 1..3) {
+            for (id in productIds) {
                 ids.send(id)
             }
         }
@@ -80,9 +82,11 @@ val pipeline = dag("products") {
     stage("save") {
         val ids = from(idsChannel)
         work {
+            setProgressTotal(productIds.count().toLong())
             for (id in ids) {
                 // if (id == 2) error("Unknown product $id")
                 delay(10) // Simulate a database write.
+                addProgress()
             }
         }
     }
@@ -102,14 +106,15 @@ Execution: 648205b5-359b-4ff6-bf15-2629d563fd61
 
 Stages
   read  COMPLETED  workers=1  received=0  emitted=3
-  save  COMPLETED  workers=1  received=3  emitted=0
+  save  COMPLETED  workers=1  received=3  emitted=0  progress=3/3
 
 Channels
   ids  CLOSED  capacity=2  sent=3  received=3
 ```
 
 **Failed run.** Uncomment the `if` line. `save` receives ID 2 but fails
-before writing it. `run()` throws `DagExecutionException`. Its message includes
+before writing it, so `received=2` while `progress=1/3`.
+`run()` throws `DagExecutionException`. Its message includes
 the final snapshot, so logging the exception shows where the run failed.
 
 ```text
@@ -118,7 +123,7 @@ Execution: eef5309f-bae0-4754-bba5-015b60ed3cae
 
 Stages
   read  COMPLETED  workers=1  received=0  emitted=3
-  save  FAILED  workers=1  received=2  emitted=0
+  save  FAILED  workers=1  received=2  emitted=0  progress=1/3
 
 Channels
   ids  CANCELLED  capacity=2  sent=3  received=2
@@ -131,41 +136,39 @@ Caused by: java.lang.IllegalStateException: Unknown product 2
 ```
 
 **Live snapshots.** Take snapshots at any time during a run to get insights into
-progress, throughput, failures and cleanup activity. This example takes a snapshot
-every 250 ms to update a progress bar and calculate average throughput from the
-number of IDs `save` has received.
+progress, throughput, failures and cleanup activity. `save` calls `setProgressTotal`
+once and `addProgress()` after each write. The progress bar reads the completed
+count and total from the stage snapshot and shows the average write rate.
 
 To follow 20 IDs, change `1..3` to `1..20` and `delay(10)` to `delay(250)` in
-the first example. Replace `main` with the version below. The bar can fill up
-before the final write finishes.
+the first example. Replace `main` with this version to sample progress every 250 ms:
 
 ```kotlin
 suspend fun main() = kotlinx.coroutines.coroutineScope {
     val start = kotlin.time.TimeSource.Monotonic.markNow()
     val execution = pipeline.start(this)
-    while (true) {
+    val width = 20 // Characters, independent of the number of IDs.
+    do {
         delay(250)
         val snapshot = execution.snapshot()
-        if (snapshot.isFinal) break
-        val received = snapshot.root.child("save").received
-        val bar = "#".repeat(received.toInt()).padEnd(20, '-')
-        val rate = received * 1000.0 / start.elapsedNow().inWholeMilliseconds
-        System.out.printf("\rSave [%s] %2d/20 received | avg %4.1f IDs/s", bar, received, rate)
-    }
+        val progress = snapshot.root.child("save").progress ?: continue
+        val total = progress.total?.takeIf { it > 0 } ?: continue
+        val saved = progress.current
+        val filled = (saved.toDouble() / total * width).toInt().coerceAtMost(width)
+        val bar = "#".repeat(filled).padEnd(width, '-')
+        val rate = saved * 1000.0 / start.elapsedNow().inWholeMilliseconds
+        System.out.printf("\rSave [%s] %2d/%d saved | avg %4.1f IDs/s", bar, saved, total, rate)
+    } while (!snapshot.isFinal)
     val finalSnapshot = execution.await()
     println()
     println(finalSnapshot.format())
 }
 ```
 
-![The save stage receives 20 IDs, then the final snapshot shows both stages completed.](docs/live-snapshots.gif)
+![The progress bar reaches 20 saved IDs before the final snapshot shows the completed run.](docs/live-snapshots.gif)
 
-In 0.5.0-SNAPSHOT (unreleased), a stage can call `setProgressTotal(total)`
-when it knows the total and `addProgress()` after each completed item. The
-progress bar can then read both counts from the [stage snapshot](strom-core/README.md#how-much-work-is-left).
-
-See the [execution guide](strom-core/README.md#inspect-or-cancel-a-running-execution)
-for cancellation and concurrent runs.
+See the core guide for [progress without a known total](strom-core/README.md#how-much-work-is-left)
+and [cancelling a run](strom-core/README.md#inspect-or-cancel-a-running-execution).
 
 ## Example 2: DAG with branching, merging and batching
 
@@ -183,6 +186,7 @@ lookup ── hits ────────────────────�
 import kotlinx.coroutines.delay
 import strom.Batch
 import strom.dag
+import kotlin.time.Duration.Companion.seconds
 
 class ProductClient {
     suspend fun fetch(ids: List<Int>): List<String> {
@@ -215,7 +219,7 @@ val catalog = dag("catalog") {
         }
     }
     stage("batch-misses") {
-        Batch(from(missesChannel), to(requestsChannel), size = 3)
+        Batch(from(missesChannel), to(requestsChannel), size = 3, maxWait = 1.seconds)
     }
     stage("fetch", workers = 2) {
         val requests = from(requestsChannel)
@@ -247,7 +251,9 @@ suspend fun main() {
 }
 ```
 
-Two cache hits leave five IDs to fetch in requests of three and two. Both
+Two cache hits leave five IDs to fetch, normally in requests of three and two.
+If misses arrive slowly, [`maxWait`](strom-core/README.md#how-long-does-a-batch-wait)
+flushes a partial request one second after its first ID arrives. Both fetch
 workers share the client declared outside the DAG, so it must support concurrent
 calls. The `products` channel stays open until `lookup` and both `fetch` workers
 finish. `process` prints four products, then the remaining three. Order can vary.

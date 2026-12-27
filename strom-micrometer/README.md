@@ -6,8 +6,15 @@ application chooses the exporter and its publishing interval.
 
 ## Attach once, before starting runs
 
-Use `implementation(project(":strom-micrometer"))` in this build. The example
-below assumes an application-owned, supervised `applicationScope` with a regular
+Add `strom-micrometer` to `build.gradle.kts`. It includes `strom-core`.
+
+```kotlin
+dependencies {
+    implementation("io.github.strom-kt:strom-micrometer:0.5.0")
+}
+```
+
+The example below assumes an application-owned, supervised `applicationScope` with a regular
 dispatcher, a `meterRegistry`, and a `pipeline` defined with `dag`.
 
 ```kotlin

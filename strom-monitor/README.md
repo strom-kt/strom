@@ -33,7 +33,7 @@ Add `strom-monitor` to `build.gradle.kts`. It includes `strom-core`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-monitor:0.4.0")
+    implementation("io.github.strom-kt:strom-monitor:0.5.0")
 }
 ```
 
@@ -69,7 +69,7 @@ the registry alone.
 
 ## Use your own web server
 
-**Unreleased (0.5.0-SNAPSHOT).** Use `StromDashboard` instead of `StromMonitor`
+Use `StromDashboard` instead of `StromMonitor`
 to serve the same UI and JSON API on an existing server. It opens no port,
 starts no threads and needs no `close()`. Share one instance across requests
 so viewers share the snapshot cache.
@@ -195,7 +195,7 @@ Reduced motion disables the dots. Finished runs and blueprints stay still.
 
 ## Inspect stage progress
 
-**Unreleased (0.5.0-SNAPSHOT).** A stage that [reports progress](../strom-core/README.md#how-much-work-is-left)
+A stage that [reports progress](../strom-core/README.md#how-much-work-is-left)
 with `addProgress()` shows the count across all workers. Until the stage calls
 `setProgressTotal`, the monitor shows no percentage, bar or remaining count.
 

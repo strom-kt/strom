@@ -521,8 +521,7 @@ By default, `Batch` sends a batch when it reaches `size` or its input closes
 normally. For sparse inputs such as cache misses, you may want to send a
 partial batch even while the input stays open.
 
-**Unreleased (0.5.0-SNAPSHOT):** Set `maxWait` to limit how long a worker
-waits for more items:
+Set `maxWait` to limit how long a worker waits for more items:
 
 ```kotlin
 import kotlin.time.Duration.Companion.seconds
@@ -829,8 +828,6 @@ detected after workers return also names the stage. Concurrent failures can race
 point for investigation, not a guarantee of chronological order.
 
 ## How much work is left?
-
-**Unreleased (0.5.0-SNAPSHOT).**
 
 Call `addProgress()` to count completed files, rows or other units of work.
 All workers of a stage share one counter per execution. You can start counting
