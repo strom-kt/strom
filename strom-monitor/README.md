@@ -67,6 +67,74 @@ Anyone with local access can read names and failure messages. The monitor has
 no authentication; don't expose it publicly. Closing it leaves executions and
 the registry alone.
 
+## Use your own web server
+
+**Unreleased (0.5.0-SNAPSHOT).** Use `StromDashboard` instead of `StromMonitor`
+to serve the same UI and JSON API on an existing server. It opens no port,
+starts no threads and needs no `close()`. Share one instance across requests
+so viewers share the snapshot cache.
+
+**Protect the entire mount**, including `/api`, with your application's access
+controls. The embedded dashboard relies on your server for authentication,
+authorization and Host checks. Failure messages can contain sensitive data.
+
+Route GET requests for `/ops/strom` and everything below it to `dashboard.get`.
+Pass the full browser-visible path without the query string. If a proxy strips
+a prefix, restore it before calling `get`. Forward the status, all headers and
+the raw bytes, including for 404 responses. Both examples assume the application
+runs at `/` and uses the same registry as your pipelines.
+
+### Spring Boot (Spring MVC)
+
+```kotlin
+import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.RestController
+import strom.ExecutionRegistry
+import strom.monitor.StromDashboard
+
+@RestController
+class MonitorController(registry: ExecutionRegistry) {
+    private val dashboard = StromDashboard(registry, mountPath = "/ops/strom")
+
+    @GetMapping("/ops/strom", "/ops/strom/**")
+    fun get(request: HttpServletRequest, response: HttpServletResponse) {
+        val result = dashboard.get(request.requestURI)
+        response.status = result.status
+        result.headers.forEach(response::setHeader)
+        response.outputStream.write(result.body)
+    }
+}
+```
+
+### Ktor
+
+```kotlin
+import io.ktor.http.*
+import io.ktor.server.application.*
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import strom.ExecutionRegistry
+import strom.monitor.StromDashboard
+
+fun Route.monitor(registry: ExecutionRegistry) {
+    val dashboard = StromDashboard(registry, mountPath = "/ops/strom")
+    get("/ops/strom/{path...}") {
+        val result = dashboard.get(call.request.path())
+        for ((name, value) in result.headers) {
+            if (name != HttpHeaders.ContentType) call.response.header(name, value)
+        }
+        call.respondBytes(
+            result.body,
+            ContentType.parse(result.headers.getValue(HttpHeaders.ContentType)),
+            HttpStatusCode.fromValue(result.status),
+        )
+    }
+}
+```
+
 ## Inspect an execution or blueprint
 
 - **Executions** shows active runs first. Select **Include finished** for retained

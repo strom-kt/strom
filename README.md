@@ -59,8 +59,9 @@ dependencies {
 }
 ```
 
-**Unreleased (0.5.0-SNAPSHOT):** This checkout also supports [timed batches](strom-core/README.md#how-long-does-a-batch-wait)
-and [stage progress](strom-core/README.md#how-much-work-is-left). These APIs aren't in 0.4.0.
+**Unreleased (0.5.0-SNAPSHOT):** This checkout also supports [timed batches](strom-core/README.md#how-long-does-a-batch-wait),
+[stage progress](strom-core/README.md#how-much-work-is-left) and
+[serving the dashboard from your own server](strom-monitor/README.md#use-your-own-web-server). These APIs aren't in 0.4.0.
 To see progress locally, [run the catalog example](strom-monitor/README.md#try-the-catalog-export).
 
 ## 1. Example: Simple DAG with 2 stages and 1 channel

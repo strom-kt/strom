@@ -21,6 +21,33 @@ import kotlin.time.TestTimeSource
 
 class StromMonitorTest {
     @Test
+    fun `embedded routes stay under the mount and callers cannot change cached snapshots`() = runTest {
+        val registry = ExecutionRegistry()
+        val dashboard = StromDashboard(registry, "/ops/strom/")
+        val run = dag("report") { stage("write") { work {} } }.start(this, registry)
+        run.await()
+        for (path in listOf("/ops/strom", "/ops/strom/", "/ops/strom/executions/${run.id}")) {
+            val page = dashboard.get(path)
+            assertEquals(200, page.status)
+            assertContains(page.headers.getValue("Content-Security-Policy"), "frame-ancestors 'none'")
+            assertContains(page.body.decodeToString(), "src=\"/ops/strom/monitor.js\"")
+            assertContains(page.body.decodeToString(), "href=\"/ops/strom/blueprints\"")
+        }
+        assertEquals("text/css; charset=utf-8", dashboard.get("/ops/strom/monitor.css").headers["Content-Type"])
+        val path = "/ops/strom/api/executions/${run.id}"
+        val detail = dashboard.get(path)
+        assertEquals("no-store", detail.headers["Cache-Control"])
+        val original = detail.body.decodeToString()
+        assertContains(original, run.id.toString())
+        detail.body.fill(0)
+        assertEquals(original, dashboard.get(path).body.decodeToString())
+        for (outside in listOf("/api/executions", "/ops/strom2/api/executions", "/ops/strom/../monitor.js")) {
+            assertEquals(404, dashboard.get(outside).status)
+        }
+        assertFailsWith<IllegalArgumentException> { StromDashboard(registry, "//another-host") }
+    }
+
+    @Test
     fun `a stalled client does not block requests through loopback ports`() {
         StromMonitor(ExecutionRegistry()).use { monitor ->
             val port = URI(monitor.url).port

@@ -1,3 +1,4 @@
+const mount = document.documentElement.dataset.mount
 const $ = selector => document.querySelector(selector)
 const search = $('input[type=search]')
 const finished = $('input[type=checkbox]')
@@ -42,7 +43,7 @@ function list(runs, blueprints, detail) {
       groups.get(run.blueprint)[run.isFinal ? 'finished' : 'running']++
     }
     table(['Blueprint', 'ID', 'Running', 'Finished'], Array.from(groups.values(), g =>
-      [`<a href="/blueprints/${g.run.blueprint}">${text(g.run.name)}</a>`, short(g.run.blueprint), g.running, g.finished]), 'No running or retained executions yet.')
+      [`<a href="${mount}/blueprints/${g.run.blueprint}">${text(g.run.name)}</a>`, short(g.run.blueprint), g.running, g.finished]), 'No running or retained executions yet.')
     return
   }
   const visible = matches.filter(r => detail || finished.checked || !r.isFinal)
@@ -50,9 +51,9 @@ function list(runs, blueprints, detail) {
   const columns = ['Execution', 'Status', 'Duration', 'Started']
   if (!detail) columns.push('Blueprint')
   table(columns, visible.map(r => [
-    `<a href="/executions/${r.id}">${text(r.name)} ${short(r.id)}</a>`,
+    `<a href="${mount}/executions/${r.id}">${text(r.name)} ${short(r.id)}</a>`,
     badge(r.status) + (r.hasCleanupFailures ? ` ${badge('WAITING', 'Cleanup errors')}` : ''), duration(r), time(r.startedAt),
-    ...detail ? [] : [`<a href="/blueprints/${r.blueprint}">View blueprint</a>`],
+    ...detail ? [] : [`<a href="${mount}/blueprints/${r.blueprint}">View blueprint</a>`],
   ]), runs.length ? 'No active executions. Include finished to see recent runs.' : 'No executions in this registry yet.')
 }
 
@@ -387,7 +388,7 @@ function failures(run) {
 }
 
 function navigate() {
-  const [page, id] = location.pathname.slice(1).split('/')
+  const [page, id] = location.pathname.slice(mount.length + 1).split('/')
   const blueprints = page === 'blueprints'
   const live = id && !blueprints
   const title = blueprints ? 'Blueprints' : 'Executions'
@@ -402,7 +403,7 @@ function navigate() {
   search.oninput = finished.onchange = refresh
 
   async function read(path) {
-    const response = await fetch('/api/' + path, {signal: AbortSignal.timeout(10000)})
+    const response = await fetch(`${mount}/api/${path}`, {signal: AbortSignal.timeout(10000)})
     if (response.status === 404) throw new Error('No longer in the registry')
     if (!response.ok) throw new Error('Monitor unavailable')
     return response.json()
@@ -423,7 +424,7 @@ function navigate() {
       }
       $('#notice').textContent = ''
       if (live) {
-        $('#heading').innerHTML = `<small>Execution · ${short(run.id)} · ${duration({...run.root, capturedAt:run.capturedAt})} · <a href="/blueprints/${run.topology.id}">View blueprint</a></small>
+        $('#heading').innerHTML = `<small>Execution · ${short(run.id)} · ${duration({...run.root, capturedAt:run.capturedAt})} · <a href="${mount}/blueprints/${run.topology.id}">View blueprint</a></small>
           <h1>${text(run.topology.name)} ${badge(run.root.status)}</h1>`
         failures(run)
       }
