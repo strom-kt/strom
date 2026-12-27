@@ -16,11 +16,7 @@ A **DAG** is a reusable **blueprint** for your pipeline. Each time you start it,
 you get a new **execution** in your coroutine scope. You can take **snapshots**
 at any time to see how that execution is progressing.
 
-```text
-┌─────────────────┐  start(scope)  ┌───────────┐  snapshot()  ┌──────────┐
-│ DAG (blueprint) │ ─────────────▶ │ Execution │ ───────────▶ │ Snapshot │
-└─────────────────┘                └───────────┘              └──────────┘
-```
+![Calling start(scope) on a DAG blueprint creates an execution. Calling snapshot() on the execution captures a snapshot.](docs/execution.svg)
 
 If you only need the final snapshot, `run()` starts an execution and waits for it to finish.
 

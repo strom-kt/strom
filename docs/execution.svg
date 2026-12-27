@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="108" viewBox="0 0 640 91" role="img" aria-labelledby="title">
+  <title id="title">A DAG blueprint starts an execution, which can produce snapshots</title>
+  <style>
+    svg { color-scheme: light dark }
+    .panel { fill: #f6f8fa }
+    .node { fill: #fff; stroke: #b6c8d5 }
+    .arrow { fill: none; stroke: #087d85; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+    text { text-anchor: middle; font: 600 18px system-ui, sans-serif; fill: #183346 }
+    .method { font: 16px ui-monospace, Consolas, monospace; fill: #08666e }
+    @media (prefers-color-scheme: dark) {
+      .panel { fill: #161b22 }
+      .node { fill: #1d2c38; stroke: #496578 }
+      .arrow { stroke: #56debd }
+      text { fill: #e6edf3 }
+      .method { fill: #79e4cf }
+    }
+  </style>
+  <rect class="panel" width="640" height="91" rx="10"/>
+  <g class="node">
+    <rect x="14" y="16" width="138" height="59" rx="8"/>
+    <rect x="292" y="16" width="116" height="59" rx="8"/>
+    <rect x="516" y="16" width="110" height="59" rx="8"/>
+  </g>
+  <text x="83" y="41">DAG</text>
+  <text x="83" y="62" style="font-size:15px;font-weight:400">(blueprint)</text>
+  <text x="350" y="52">Execution</text>
+  <text x="571" y="52">Snapshot</text>
+  <text class="method" x="222" y="38">start(scope)</text>
+  <text class="method" x="462" y="38">snapshot()</text>
+  <path class="arrow" d="M164 53 H280 m-7 -7 7 7 -7 7 M420 53 H504 m-7 -7 7 7 -7 7"/>
+</svg>
