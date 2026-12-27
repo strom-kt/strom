@@ -130,10 +130,14 @@ Caused by: java.lang.IllegalStateException: Unknown product 2
     ...
 ```
 
-**Live snapshots.** Change `delay(10)` to `delay(500)` so you can watch the
-run, then replace `main` with the version below. It updates one terminal line
-every 250 ms. The bar counts IDs received by `save`, so it can fill up while
-the last write is still in progress. `await()` waits for the run to finish.
+**Live snapshots.** Take snapshots at any time during a run to get insights into
+progress, throughput, failures and cleanup activity. This example takes a snapshot
+every 250 ms to update a progress bar and calculate average throughput from the
+number of IDs `save` has received.
+
+To follow 20 IDs, change `1..3` to `1..20` and `delay(10)` to `delay(250)` in
+the first example. Replace `main` with the version below. The bar can fill up
+before the final write finishes.
 
 ```kotlin
 suspend fun main() = kotlinx.coroutines.coroutineScope {
@@ -144,15 +148,17 @@ suspend fun main() = kotlinx.coroutines.coroutineScope {
         val snapshot = execution.snapshot()
         if (snapshot.isFinal) break
         val received = snapshot.root.child("save").received
-        val bar = "#".repeat(received.toInt()).padEnd(3, '-')
+        val bar = "#".repeat(received.toInt()).padEnd(20, '-')
         val rate = received * 1000.0 / start.elapsedNow().inWholeMilliseconds
-        System.out.printf("\rSave [%s] %d/3 received | avg %4.1f IDs/s", bar, received, rate)
+        System.out.printf("\rSave [%s] %2d/20 received | avg %4.1f IDs/s", bar, received, rate)
     }
     val finalSnapshot = execution.await()
     println()
     println(finalSnapshot.format())
 }
 ```
+
+![The save stage receives 20 IDs, then the final snapshot shows both stages completed.](docs/live-snapshots.gif)
 
 See the [execution guide](strom-core/README.md#inspect-or-cancel-a-running-execution)
 for cancellation and concurrent runs.

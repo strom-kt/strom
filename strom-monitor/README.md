@@ -8,7 +8,7 @@ In this catalog export, the `files` channel holds two files and a sender is
 waiting for `upload` to make room. The [finished run](#inspect-a-finished-run)
 shows whether that was a brief pause or a persistent bottleneck.
 
-![Live catalog export with throughput on the graph and one pending send on the full files channel](screenshots/catalog-live.png)
+![Messages flow through the catalog graph while the files channel stays full with one pending send.](screenshots/catalog-live.gif)
 
 ## Try the catalog export
 
@@ -25,7 +25,7 @@ fetch per batch and a 1.25-second upload per file. With one upload worker the
 export takes about four minutes, enough time to watch senders waiting for space.
 After a successful export, the dashboard stays open for three minutes. Switch
 to **Throughput** or **Bottlenecks** to inspect the result. Press Ctrl+C to exit early.
-The backpressure and bottleneck screenshots use shorter simulated delays, so the rates will differ.
+The animations and bottleneck screenshot use shorter simulated delays, so the rates will differ.
 
 ## Monitor your own pipelines
 
@@ -199,11 +199,11 @@ Reduced motion disables the dots. Finished runs and blueprints stay still.
 with `addProgress()` shows the count across all workers. Until the stage calls
 `setProgressTotal`, the monitor shows no percentage, bar or remaining count.
 
-Select a stage to see the current count and any reported total. Here `read`
-has finished 2 of 10 files. The 20% bar measures files read, while `23.2 out`
-counts rows emitted per second. Neither tells you how many uploads have finished.
+Select a stage to see the current count and any reported total. Watch `read`
+advance from 4 to 7 of 10 files. The bar tracks files read, while `out` shows
+rows emitted per second. Neither tells you how many uploads have finished.
 
-![The read stage shows 20% progress and the inspector shows 8 files remaining](screenshots/catalog-progress.png)
+![The read stage advances from 40% to 70% as the remaining file count drops from six to three.](screenshots/catalog-progress.gif)
 
 The bar stops at full even when the percentage exceeds 100%. For a zero total,
 the diagram shows counts instead of a percentage. The finished **Status** view
