@@ -6,18 +6,27 @@
 [![Build](https://github.com/strom-kt/strom/actions/workflows/build.yml/badge.svg)](https://github.com/strom-kt/strom/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/strom-kt/strom/blob/main/LICENSE)
 
-Strom is a Kotlin library for high-throughput data pipelines. Stream millions
-of product IDs from a database, fetch details over HTTP and write the results
-in batches without loading the whole catalog into memory.
+Strom is a Kotlin library for high-throughput data pipelines. It lets you process
+large datasets in stages without loading the entire dataset into memory.
 
 Connect stages with typed, bounded channels to form a directed acyclic graph
-(DAG). Tune each stage independently: run more workers to overlap HTTP requests
-or batch writes to reduce database calls. The pipeline runs in your coroutine
-scope. Execution snapshots help you spot bottlenecks as it runs.
+(DAG). Tune each stage independently by adjusting worker counts and batch sizes.
+
+A **DAG** is a reusable **blueprint** for your pipeline. Each time you start it,
+you get a new **execution** in your coroutine scope. You can take **snapshots**
+at any time to see how that execution is progressing.
+
+```text
+┌─────────────────┐  start(scope)  ┌───────────┐  snapshot()  ┌──────────┐
+│ DAG (blueprint) │ ─────────────▶ │ Execution │ ───────────▶ │ Snapshot │
+└─────────────────┘                └───────────┘              └──────────┘
+```
+
+If you only need the final snapshot, `run()` starts an execution and waits for it to finish.
 
 ## Execution guarantees
 
-- `dag()` validates the wiring once. You can run the same blueprint concurrently. Each run gets fresh queues and per-run resources.
+- `dag()` validates the wiring once. Concurrent executions of the same DAG get their own queues and per-run resources.
 - Each delivered item goes to one consumer, even when several workers or stages share a channel.
 - A full channel suspends senders until consumers make room. When all producers finish successfully, the channel closes and consumers can drain it.
 - An unhandled worker failure cancels the entire run. Cancellation does not guarantee that buffered items will be processed.
