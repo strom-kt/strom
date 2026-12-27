@@ -130,15 +130,26 @@ Caused by: java.lang.IllegalStateException: Unknown product 2
     ...
 ```
 
-**Live snapshots.** To inspect a run before waiting for it to finish, replace
-`main` with this version. `snapshot()` captures the current state, while
-`await()` returns the final snapshot on success.
+**Live snapshots.** Change `delay(10)` to `delay(500)` so you can watch the
+run, then replace `main` with the version below. It updates one terminal line
+every 250 ms. The bar counts IDs received by `save`, so it can fill up while
+the last write is still in progress. `await()` waits for the run to finish.
 
 ```kotlin
 suspend fun main() = kotlinx.coroutines.coroutineScope {
+    val start = kotlin.time.TimeSource.Monotonic.markNow()
     val execution = pipeline.start(this)
-    println(execution.snapshot().format())
+    while (true) {
+        delay(250)
+        val snapshot = execution.snapshot()
+        if (snapshot.isFinal) break
+        val received = snapshot.root.child("save").received
+        val bar = "#".repeat(received.toInt()).padEnd(3, '-')
+        val rate = received * 1000.0 / start.elapsedNow().inWholeMilliseconds
+        System.out.printf("\rSave [%s] %d/3 received | avg %4.1f IDs/s", bar, received, rate)
+    }
     val finalSnapshot = execution.await()
+    println()
     println(finalSnapshot.format())
 }
 ```

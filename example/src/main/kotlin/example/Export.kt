@@ -90,7 +90,6 @@ class Export(
             work {
                 for (file in files) {
                     upload(file)
-                    addProgress()
                     file.deleteExisting()
                 }
             }

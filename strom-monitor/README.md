@@ -15,13 +15,8 @@ shows whether that was a brief pause or a persistent bottleneck.
 From the repository root on JDK 17, run:
 
 ```sh
-./gradlew :example:installDist
-./example/build/install/example/bin/example 2 1
+./gradlew :example:run --args="2 1"
 ```
-
-In a terminal, one line refreshes every half second. The bar tracks input files
-read. The upload count and average files per second track completed uploads,
-which can continue after the bar fills. Redirected output omits the live line.
 
 Open the printed **Execution** URL. Select `read` to [track files read](#inspect-stage-progress)
 or the `files` channel to see whether uploads are keeping up.
