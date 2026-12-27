@@ -2,7 +2,9 @@ package example
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import strom.DagExecution
 import strom.ExecutionRegistry
@@ -18,6 +20,7 @@ import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.writeLines
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeSource
 
 fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
     require(args.size <= 2) {
@@ -57,10 +60,13 @@ fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
         println("Strom Monitor: ${dashboard.url}")
         var monitor: Monitor? = null
         try {
-            export.run(directory, registry) { run ->
-                monitor = Monitor(run)
-                println("Execution: ${dashboard.url}executions/${run.id}")
-                println("Live snapshot: ${monitor.url}")
+            coroutineScope {
+                export.run(directory, registry) { run ->
+                    monitor = Monitor(run)
+                    println("Execution: ${dashboard.url}executions/${run.id}")
+                    println("Live snapshot: ${monitor.url}")
+                    launch { showProgress(run) }
+                }
             }
             println("Uploaded ${uploads.listDirectoryEntries().size} files")
         } finally {
@@ -68,6 +74,30 @@ fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
         }
         println("Inspect the finished execution for 3 minutes, or press Ctrl+C to exit.")
         delay(3.minutes)
+    }
+}
+
+private suspend fun showProgress(run: DagExecution) {
+    val console = System.console() ?: return
+    val start = TimeSource.Monotonic.markNow()
+    try {
+        while (true) {
+            val snapshot = run.snapshot()
+            val read = snapshot.root.child("read").progress
+            val total = read?.total ?: 0L
+            val current = read?.current ?: 0L
+            val filled = if (total > 0) (20 * current / total).toInt() else 0
+            val bar = "#".repeat(filled).padEnd(20, '-')
+            val uploaded = snapshot.root.child("upload").progress?.current ?: 0L
+            val elapsed = start.elapsedNow()
+            val rate = uploaded * 1000.0 / elapsed.inWholeMilliseconds.coerceAtLeast(1)
+            console.format("\rRead [%s] %2d/%-2d | Uploaded %3d | avg %4.1f files/s | %ds",
+                bar, current, total, uploaded, rate, elapsed.inWholeSeconds)
+            if (snapshot.isFinal) break
+            delay(500)
+        }
+    } finally {
+        console.format("%n")
     }
 }
 

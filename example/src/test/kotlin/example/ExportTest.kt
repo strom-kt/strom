@@ -67,6 +67,7 @@ class ExportTest {
             assertTrue("catalog/upload RUNNING workers=2/2" in live)
             val state = execution.snapshot()
             val files = state.channel("files")
+            assertEquals(0L, state.root.child("upload").progress?.current ?: 0L)
             assertTrue("capturedAt=" in live)
             assertTrue("lastProgressAt=${state.root.lastProgressAt}" in live)
             val line = live.lineSequence().single { it.startsWith("catalog/files ") }
@@ -76,6 +77,7 @@ class ExportTest {
             assertTrue("lastSentAt=${files.lastSentAt} lastReceivedAt=${files.lastReceivedAt}" in line)
             release.complete(Unit)
             job.await()
+            assertEquals(12L, execution.snapshot().root.child("upload").progress?.current)
             val done = snapshot()
             assertTrue("catalog COMPLETED" in done)
             assertTrue("status=CLOSED sent=12 received=12" in done)
