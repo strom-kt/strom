@@ -103,7 +103,7 @@ private const val CLEANUP_LIMIT = 10
 private const val MESSAGE_LIMIT = 1024
 
 // A custom message getter can itself throw. Diagnostics must not interrupt cleanup.
-private fun Throwable.safeMessage(): String? = runCatching { message }.getOrNull()
+private fun Throwable.safeMessage(): String? = runCatching { message }.getOrNull()?.take(MESSAGE_LIMIT)
 
 /** [path] identifies the resource owner, for example `dag:export/stage:fetch/worker:1`. */
 public data class CleanupFailure(
@@ -174,7 +174,7 @@ internal class ExecutionReport {
     }
 
     fun recordCleanup(path: String, cause: Throwable, deferFatal: Boolean = false) {
-        fun summary() = CleanupFailure(path, cause.javaClass.name, cause.safeMessage()?.take(MESSAGE_LIMIT), Instant.now())
+        fun summary() = CleanupFailure(path, cause.javaClass.name, cause.safeMessage(), Instant.now())
         if (cause is Error) {
             val fatal = if (cleanupFailures.get().fatal == null) summary() else null
             synchronized(this) {

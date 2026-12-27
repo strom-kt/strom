@@ -815,8 +815,9 @@ Throw a fresh exception for each failure. Strom attaches suppressed failures
 to the original exception. Reusing the same instance across executions can
 mix failures from different runs.
 
-The snapshot includes the original exception type, message and time. If reading
-the exception message throws, Strom records `null` for the message. Later
+The snapshot stores the exception type, time and first 1,024 characters of the
+message. For the full message, inspect the original exception in the cause chain.
+If reading the message throws, Strom records `null` for the message. Later
 cleanup errors cannot replace that first failure. Successful runs and ordinary
 cancellation leave `firstFailure` null.
 

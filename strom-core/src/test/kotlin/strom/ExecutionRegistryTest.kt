@@ -70,6 +70,17 @@ class ExecutionRegistryTest {
     }
 
     @Test
+    fun `retained failure messages are bounded without truncating the cause`() = runTest {
+        val registry = ExecutionRegistry()
+        val prefix = "x".repeat(1024)
+        val message = prefix + "extra details"
+        val pipeline = dag("export") { stage("fetch") { work { error(message) } } }
+        val failure = assertFailsWith<DagExecutionException> { pipeline.run(registry) }
+        assertEquals(prefix, registry.finishedSnapshots().single().firstFailure?.message)
+        assertEquals(message, failure.cause?.message)
+    }
+
+    @Test
     fun `run queues failure before propagating it even without history`() = runTest {
         val registry = ExecutionRegistry(Duration.ZERO)
         val alerts = registry.subscribe("alerts")
