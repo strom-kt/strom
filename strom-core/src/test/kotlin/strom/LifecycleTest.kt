@@ -387,6 +387,7 @@ class LifecycleTest {
     fun `fatal lifecycle cleanup cancels siblings and still runs ancestor cleanup`() = runTest {
         val events = mutableListOf<String>()
         val ready = CompletableDeferred<Unit>()
+        val registry = ExecutionRegistry()
         val failure = assertFailsWith<InternalError> {
             dag("export") {
                 resource { onCleanup { events.add("root") } }
@@ -405,11 +406,20 @@ class LifecycleTest {
                         try { awaitCancellation() } finally { events.add("stopped") }
                     }
                 }
-            }.run()
+            }.run(registry)
         }
         assertEquals("close", failure.message)
         assertEquals(setOf("nested", "stopped"), events.dropLast(1).toSet())
         assertEquals("root", events.last())
+        val snapshot = registry.finishedSnapshots().single()
+        val nested = snapshot.root.child("nested")
+        val stage = nested.child("fail")
+        assertEquals(Status.FAILED, stage.workerSnapshots.single().status)
+        assertEquals(Status.FAILED, stage.status)
+        assertEquals(Status.FAILED, nested.status)
+        assertEquals(Status.CANCELLED, snapshot.root.child("wait").status)
+        assertNull(snapshot.firstFailure)
+        assertEquals("dag:export/dag:nested/stage:fail/worker:1", snapshot.cleanupFailures.fatal?.path)
     }
 
     @Test

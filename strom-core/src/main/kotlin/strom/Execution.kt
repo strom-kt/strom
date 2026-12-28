@@ -145,7 +145,7 @@ internal class ExecutionReport {
     // A normal completion handler runs after children finish. Signal the rest of the graph
     // when this scope starts failing, before a child can wait for a sibling during cleanup.
     @OptIn(InternalCoroutinesApi::class)
-    suspend fun runScope(path: String, worker: Int?, block: suspend CoroutineScope.() -> Unit) {
+    suspend fun runScope(node: Node, worker: Worker?, block: suspend CoroutineScope.() -> Unit) {
         val parent = currentCoroutineContext().job
         var reported: CancellationException? = null
         try {
@@ -153,7 +153,7 @@ internal class ExecutionReport {
                 coroutineContext.job.invokeOnCompletion(onCancelling = true) { cause ->
                     // A local timeout escapes as cancellation while the enclosing job is still active.
                     if (cause != null && (cause !is CancellationException || parent.isActive)) {
-                        reported = record(path, worker, cause)
+                        reported = record(node, worker, cause)
                     }
                 }
                 block()
@@ -169,7 +169,7 @@ internal class ExecutionReport {
                 throw cancellation
             }
             if (cause is CancellationException && !parent.isActive) throw cause
-            throw record(path, worker, cause)
+            throw record(node, worker, cause)
         }
     }
 
@@ -179,6 +179,7 @@ internal class ExecutionReport {
             val fatal = if (cleanupFailures.get().fatal == null) summary() else null
             synchronized(this) {
                 cleanupFailures.updateAndGet { if (it.fatal == null) it.copy(fatal = fatal) else it }
+                if (!deferFatal) failedPaths.add(path)
                 // Deferred channel errors must never crowd out the error that cancels the execution.
                 if (deferFatal) {
                     if (deferredErrors.size + fatalCount < CLEANUP_LIMIT) deferredErrors.add(cause)
@@ -200,16 +201,17 @@ internal class ExecutionReport {
         }
     }
 
-    fun record(path: String, worker: Int?, cause: Throwable): CancellationException {
+    fun record(node: Node, worker: Worker?, cause: Throwable): CancellationException {
+        val path = node.path
         var failure = cause
         while (failure is DagExecutionException || failure is StageExecutionException) {
             failure = failure.cause ?: break
         }
         val propagated = if (cause is CancellationException) StageExecutionException(path, cause) else cause
-        val details = Failure(path, worker, failure.javaClass.name, failure.safeMessage(), Instant.now())
+        val details = Failure(path, worker?.number, failure.javaClass.name, failure.safeMessage(), Instant.now())
         synchronized(this) {
             failures.add(propagated)
-            failedPaths.add(details.path)
+            failedPaths.add(worker?.cleanupPath ?: node.cleanupPath)
             firstFailure.compareAndSet(null, details)
         }
         execution.cancel()
@@ -388,9 +390,9 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
             plan.outputs.forEach { queue(it).producerFinished() }
             status = Status.COMPLETED
         } catch (failure: Throwable) {
-            status = if (failure is CancellationException && !report.failed(path)) Status.CANCELLED else Status.FAILED
+            status = if (failure is CancellationException && !report.failed(cleanupPath)) Status.CANCELLED else Status.FAILED
             // Queue validation can fail after all workers have returned.
-            if (failure !is CancellationException && plan.operation != null) throw report.record(path, null, failure)
+            if (failure !is CancellationException && plan.operation != null) throw report.record(this, null, failure)
             throw failure
         } finally {
             finishedAt = Instant.now()
@@ -402,7 +404,7 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
             coroutineScope {
                 try {
                     if (plan.resources.isNotEmpty()) {
-                        report.runScope(path, null) { dag.initializeResources(plan.resources) }
+                        report.runScope(this@Node, null) { dag.initializeResources(plan.resources) }
                     }
                     localChannels.forEach { it.startCleanup(this, dag) }
                     coroutineScope {
@@ -425,7 +427,7 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
 
     private suspend fun executeStage(stage: Stage, scope: StageScope, report: ExecutionReport) {
         try {
-            report.runScope(path, null) {
+            report.runScope(this, null) {
                 scope.initializeResources(plan.resources)
                 val work = scope.initialize(stage)
                 invocations.map { worker ->

@@ -769,6 +769,11 @@ same name are easy to tell apart: `dag:export/stage:fetch` and
 `dag:export/dag:catalog/stage:fetch/worker:1`. Use plain names for snapshot
 lookups, such as `snapshot.channel("fetch")`.
 
+Workers and stages finish only after their cleanup callbacks return. If a
+sibling fails during cleanup, a worker or stage can show `CANCELLED` even
+after its work returned successfully. If its own `onCleanup` throws a JVM
+`Error`, the owner and its ancestors show `FAILED`.
+
 `cleanupFailures.fatal` describes the first JVM `Error` from a cleanup
 callback. It includes the path, type, message and time without changing
 the ordinary exception count or `firstFailure`. An `Error` in `onCleanup` cancels
