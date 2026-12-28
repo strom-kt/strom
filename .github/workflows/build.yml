@@ -19,10 +19,15 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: |
+            25
+            21
+            17
       - uses: gradle/actions/wrapper-validation@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
       - name: Test and build local Maven publications
         run: ./gradlew build publishAllPublicationsToPreviewRepository
+      - name: Run the same tests on JDK 21 and 25
+        run: ./gradlew testJdk21 testJdk25 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64
 
   stage-release:
     if: github.event_name == 'push' && github.ref_type == 'tag'

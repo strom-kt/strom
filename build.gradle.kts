@@ -21,6 +21,18 @@ subprojects {
             add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
         }
         tasks.withType<Test>().configureEach { useJUnitPlatform() }
+
+        val tests = extensions.getByType<SourceSetContainer>().named("test")
+        val toolchains = extensions.getByType<JavaToolchainService>()
+        for (jdk in listOf(21, 25)) {
+            tasks.register<Test>("testJdk$jdk") {
+                group = "verification"
+                description = "Runs the Java 17 test binaries on JDK $jdk."
+                testClassesDirs = tests.get().output.classesDirs
+                classpath = tests.get().runtimeClasspath
+                javaLauncher.set(toolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(jdk)) })
+            }
+        }
     }
 
     plugins.withId("com.vanniktech.maven.publish") {
