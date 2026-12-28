@@ -33,7 +33,7 @@ public class Batch<T>(
     ) : this(input, output, size, Duration.INFINITE, onDiscard)
 
     init {
-        require(size > 0)
+        require(size > 0) { "size must be positive" }
         require(maxWait.isPositive()) { "maxWait must be positive" }
     }
 
