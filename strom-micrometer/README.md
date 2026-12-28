@@ -118,9 +118,15 @@ names stable across requests. UUIDs, worker numbers and exceptions stay in snaps
 | --- | --- |
 | `strom.execution.duration` | Timer by `outcome`: `completed`, `failed`, `cancelled`. Its count gives execution totals. A run cancelled before starting records zero duration. |
 | `strom.execution.cleanup.failures`, `strom.execution.cleanup.fatal` | Ordinary cleanup exceptions and runs with a fatal cleanup error, respectively. |
-| `strom.stage.failures` | Executions whose first recorded failure occurred in this stage, including stage initialization. DAG resource failures count toward the failed execution timer only. |
+| `strom.stage.failures` | Executions whose `firstFailure` identifies this stage, including failures during stage initialization. Excludes DAG resource and cleanup failures. |
 | `strom.stage.received`, `strom.stage.emitted` | Messages taken and sent by the stage. |
 | `strom.channel.sent`, `strom.channel.received` | Messages sent and taken on the channel. Use rates of these counters for throughput. |
+
+To catch all failed runs, alert on increases in the `strom.execution.duration`
+timer count with `outcome=failed`. Use `strom.stage.failures` and
+`strom.execution.cleanup.fatal` to diagnose the cause. For example, if only
+stage cleanup throws a JVM `Error`, the stage shows `FAILED` in the snapshot
+and the fatal cleanup counter increases, but `strom.stage.failures` does not.
 
 Counters add only the change since the last sample of each execution, including
 its final remainder. Gauges below describe the most recent live sample. They

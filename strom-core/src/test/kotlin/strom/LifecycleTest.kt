@@ -423,6 +423,26 @@ class LifecycleTest {
     }
 
     @Test
+    fun `fatal stage cleanup fails the stage but leaves completed workers intact`() = runTest {
+        val registry = ExecutionRegistry()
+        val pipeline = dag("export") {
+            stage("fetch", workers = 2) {
+                resource { onCleanup { throw InternalError("close") } }
+                work { }
+            }
+        }
+
+        assertFailsWith<InternalError> { pipeline.run(registry) }
+        val snapshot = registry.finishedSnapshots().single()
+        val stage = snapshot.root.child("fetch")
+        assertEquals(Status.FAILED, snapshot.root.status)
+        assertEquals(Status.FAILED, stage.status)
+        assertEquals(listOf(Status.COMPLETED, Status.COMPLETED), stage.workerSnapshots.map { it.status })
+        assertNull(snapshot.firstFailure)
+        assertEquals("dag:export/stage:fetch", snapshot.cleanupFailures.fatal?.path)
+    }
+
+    @Test
     fun `attached children finish before worker and stage resources close`() = runTest {
         val events = mutableListOf<String>()
         dag("export") {
