@@ -38,6 +38,35 @@ class ExecutionRegistryTest {
     }
 
     @Test
+    fun `readers cannot mutate collections in a shared snapshot`() = runTest {
+        val registry = ExecutionRegistry()
+        val run = dag("export") {
+            val items = channel<Int>("items", 0)
+            stage("fetch") {
+                val output = to(items)
+                work { output.send(1) }
+            }
+            stage("save") {
+                val input = from(items)
+                work { delay(10); for (item in input) Unit }
+            }
+        }.start(this, registry)
+        testScheduler.runCurrent()
+        val pending = run.snapshot().root.child("fetch").workerSnapshots.single().pendingOperations
+        assertEquals(Operation.SEND, pending.single().operation)
+        val result = run.await()
+        val channel = result.channel("items")
+        val fetch = result.root.child("fetch")
+        for (list in listOf(result.root.children, result.channels, fetch.workerSnapshots,
+            channel.producers, channel.consumers, pending)) {
+            assertFailsWith<UnsupportedOperationException> { (list as MutableList<*>).clear() }
+        }
+        assertFailsWith<UnsupportedOperationException> { (fetch.emittedByChannel as MutableMap<*, *>).clear() }
+        assertSame(result, registry.snapshot(run.id))
+        assertEquals(1L, run.snapshot().root.child("fetch").emittedByChannel[channel.path])
+    }
+
+    @Test
     fun `parallel executions are visible independently with retention disabled`() = runTest {
         val registry = ExecutionRegistry(retention = Duration.ZERO)
         val pipeline = dag("export") { stage("fetch") { work { awaitCancellation() } } }

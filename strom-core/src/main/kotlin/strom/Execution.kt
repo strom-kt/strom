@@ -55,7 +55,9 @@ public class DagExecution internal constructor(
         topology = topology,
         isFinal = isFinal,
         root = root.snapshot(),
-        channels = channels.map { it.snapshot() },
+        channels = buildList(channels.size) {
+            channels.forEachIndexed { index, queue -> add(queue.snapshot(topology.channels[index])) }
+        },
         firstFailure = report.firstFailure.get(),
         cleanupFailures = report.cleanupFailures.get(),
         cleanup = CleanupStats(report.callbacks.get(), report.undelivered.get(), report.cleanupNanos.get()),
@@ -69,6 +71,7 @@ public class DagExecutionException internal constructor(
     cause: Throwable,
 ) : RuntimeException(snapshot.format(), cause)
 
+/** Strom returns snapshots with immutable collections, including those in nested nodes and workers. */
 public data class ExecutionSnapshot(
     val id: UUID,
     val topology: DagTopology,
@@ -459,8 +462,8 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
     }
 
     fun snapshot(): NodeSnapshot {
-        val nested = children.map { it.snapshot() }
-        val snapshots = invocations.map { it.snapshot() }
+        val nested = buildList(children.size) { children.mapTo(this) { it.snapshot() } }
+        val snapshots = buildList(invocations.size) { invocations.mapTo(this) { it.snapshot() } }
         val lastTransfer = if (nested.isEmpty()) lastProgressAt.get() else nested.mapNotNull { it.lastProgressAt }.maxOrNull()
         val inputs = counts(plan.inputs, received)
         val outputs = counts(plan.outputs, emitted)

@@ -132,9 +132,9 @@ internal class Worker(
     @Synchronized fun snapshot(): WorkerSnapshot {
         if (working) account()
         // Anchor monotonic wait durations to the current wall clock, which may have shifted since startup.
-        val operations = if (pending.isEmpty()) emptyList() else {
+        val operations = if (pending.isEmpty()) emptyList() else buildList(pending.size) {
             val now = Instant.now()
-            pending.map { PendingOperation(it.operation, it.channel, now.minusNanos(since - it.startedNanos)) }
+            pending.mapTo(this) { PendingOperation(it.operation, it.channel, now.minusNanos(since - it.startedNanos)) }
         }
         return WorkerSnapshot(
             path, status, startedAt, finishedAt, lastProgressAt, received, emitted, operations,

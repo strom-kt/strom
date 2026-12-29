@@ -282,11 +282,11 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         }
     }
 
-    internal fun snapshot(): ChannelSnapshot {
+    internal fun snapshot(topology: ChannelTopology): ChannelSnapshot {
         val state = status
         val remaining = outstanding.get()
         return ChannelSnapshot(
-            path, connection.capacity, connection.producers.map { it.path }, connection.consumers.map { it.path },
+            path, connection.capacity, topology.producers, topology.consumers,
             sent.get(), received.get(), pendingSends.get(), pendingReceives.get(),
             if (state == ChannelStatus.DRAINING && remaining == 0L) ChannelStatus.CLOSED else state,
             remaining, lastSentAt.get(), lastReceivedAt.get(), pendingCleanup.get(), buffer?.snapshot(),
