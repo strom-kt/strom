@@ -189,7 +189,9 @@ class WorkerSnapshotTest {
         val before = timing()
         val after = timing()
         assertTrue(after.bothNanos > before.bothNanos)
-        assertEquals(before, after.copy(bothNanos = before.bothNanos))
+        assertEquals(before.receivingNanos, after.receivingNanos)
+        assertEquals(before.sendingNanos, after.sendingNanos)
+        assertEquals(before.processingNanos, after.processingNanos)
         assertNull(execution.snapshot().channel("a").bufferTiming)
         execution.cancel()
         assertFailsWith<CancellationException> { execution.await() }

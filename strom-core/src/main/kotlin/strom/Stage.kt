@@ -78,6 +78,7 @@ public class StageScope internal constructor(
 
     internal suspend fun initialize(stage: Stage): Work = definition.verify(with(stage) { initialize() })
 
+    /** Runs [block] once per worker. State captured here during stage initialization is shared by those workers. */
     public fun work(block: suspend WorkerScope.() -> Unit): Work = definition.define(Work(block))
 }
 
@@ -150,8 +151,9 @@ public sealed class CleanupScope(private val parent: CleanupScope?) {
      * Run after success, failure or cancellation, in reverse registration order.
      * Keep cleanup self-contained: release resources or log, without starting pipelines,
      * launching concurrent work, using pipeline channels or waiting on other stages.
-     * You control timeouts and dispatchers. Execution waits for the callback to finish.
-     * Avoid throwing; Strom records exceptions in [ExecutionSnapshot.cleanupFailures].
+     * Execution waits for the callback in [NonCancellable]. You control timeouts and dispatchers.
+     * Ordinary exceptions appear in [ExecutionSnapshot.cleanupFailures] without failing the run.
+     * A JVM [Error] cancels remaining work. Strom still attempts the remaining callbacks.
      */
     @Synchronized
     public fun onCleanup(callback: suspend CleanupContext.() -> Unit) {

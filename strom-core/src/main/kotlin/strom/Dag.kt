@@ -23,6 +23,10 @@ public fun dag(
     return Dag(root, state.channels.toList())
 }
 
+/**
+ * A validated blueprint that can run concurrently. Each execution creates fresh queues and workers
+ * and runs the resource initializers again. Objects captured from outside the DSL are shared.
+ */
 public class Dag internal constructor(
     private val plan: NodePlan,
     private val connections: List<Connection<*>>,
@@ -52,7 +56,11 @@ public class Dag internal constructor(
         }
     }.trimEnd()
 
-    /** Each start creates independent queues, resources and workers. */
+    /**
+     * Starts a child of [scope]. Cancelling the scope cancels the execution. A failure can cancel
+     * a non-supervising scope even if nobody calls [DagExecution.await]. Use [run] instead if
+     * you only need the final result.
+     */
     public fun start(scope: CoroutineScope, registry: ExecutionRegistry? = null): DagExecution {
         val report = ExecutionReport()
         val channels = connections.map { Queue(it, report) }
@@ -102,7 +110,11 @@ public class Dag internal constructor(
         return execution
     }
 
-    /** Waits for the final snapshot. Execution failures carry it in [DagExecutionException.snapshot]. */
+    /**
+     * Runs in the caller's coroutine scope and returns the final snapshot after cleanup.
+     * Caller cancellation and a primary JVM [Error] propagate without wrapping.
+     * @throws DagExecutionException on ordinary execution failure, with the final snapshot and cause.
+     */
     public suspend fun run(registry: ExecutionRegistry? = null): ExecutionSnapshot =
         coroutineScope { start(this, registry).await() }
 }
@@ -147,7 +159,9 @@ public class DagBuilder internal constructor(
 
     /**
      * Only stages in this DAG or its descendants can connect to this channel.
-     * Full channels suspend senders. For discarded items, up to [cleanupWorkers] callbacks
+     * Full channels suspend senders. A capacity of zero requires a receiver for each send.
+     * The last producer closes the channel for sends; consumers can still drain it.
+     * For discarded items, up to [cleanupWorkers] callbacks
      * run concurrently before the owning DAG cleans up. [onUndelivered] may suspend.
      * Use [CleanupContext.attempt] for each independent release within a discarded batch.
      * Repeatedly cancelling sends or receives can build a cleanup backlog independent of [capacity].
@@ -222,6 +236,7 @@ public class StageBuilder internal constructor(
         return definition.define(Stage { work(block) })
     }
 
+    /** Declares an input for this stage's workers. All readers of [channel] compete for the same items. */
     public fun <T> from(channel: Connection<T>): Input<T> {
         checkPort(channel)
         require(node.inputs.add(channel)) { "Stage ${node.path} already declares an input from ${channel.path}" }
@@ -229,6 +244,7 @@ public class StageBuilder internal constructor(
         return channel.input(node, node.inputs.size - 1)
     }
 
+    /** Declares an output for this stage's workers. Strom closes the channel automatically. */
     public fun <T> to(channel: Connection<T>): Output<T> {
         checkPort(channel)
         require(node.outputs.add(channel)) { "Stage ${node.path} already declares an output to ${channel.path}" }

@@ -997,6 +997,7 @@ Share one optional registry across the executions you want to observe:
 
 ```kotlin
 import strom.ExecutionRegistry
+import strom.format
 import kotlin.time.Duration.Companion.minutes
 
 val registry = ExecutionRegistry(retention = 5.minutes, maxRetainedExecutions = 1000)
@@ -1005,7 +1006,7 @@ for (run in registry.summaries()) {
     println("${run.topology.name} ${run.id}: ${run.status}")
 }
 execution.await()
-println(registry.snapshot(execution.id))
+println(registry.snapshot(execution.id)?.format())
 ```
 
 `products.run(registry)` also registers the execution. Use `summaries()` for

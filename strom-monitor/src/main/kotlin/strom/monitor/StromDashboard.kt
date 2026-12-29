@@ -76,7 +76,11 @@ public class StromDashboard internal constructor(
         val body = lazy { registry.snapshot(id)?.let { json.toJson(it).toByteArray() } }
     }
 
-    /** Handle a GET using the full request path, including the mount path but excluding the query string. */
+    /**
+     * Handles a GET with the full path, including the mount path but excluding the query string.
+     * Snapshot capture and JSON encoding run synchronously. Call off the server's event loop.
+     * Concurrent viewers can share a recent response for the same execution.
+     */
     public fun get(path: String): DashboardResponse {
         if (path != prefix && !path.startsWith("$prefix/")) return reply("text/plain", null)
         val route = path.removePrefix(prefix)

@@ -143,7 +143,10 @@ class LifecycleTest {
                 assertEquals(failure.snapshot.root.child("fetch").path, primary.path)
                 assertIs<TimeoutCancellationException>(primary.cause)
                 assertEquals(TimeoutCancellationException::class.java.name, failure.snapshot.firstFailure?.exceptionType)
-                assertEquals(CleanupFailures(), failure.snapshot.cleanupFailures)
+                val cleanup = failure.snapshot.cleanupFailures
+                assertEquals(0L, cleanup.count)
+                assertTrue(cleanup.entries.isEmpty())
+                assertNull(cleanup.fatal)
                 val secondary = primary.suppressed.single()
                 assertEquals(rollback.javaClass, secondary.javaClass)
                 assertEquals(rollback.message, secondary.message)

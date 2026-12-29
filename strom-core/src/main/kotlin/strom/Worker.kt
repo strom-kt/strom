@@ -8,26 +8,38 @@ import kotlin.coroutines.CoroutineContext
 
 public enum class Operation { SEND, RECEIVE }
 
-public data class PendingOperation(val operation: Operation, val channelPath: StromPath, val since: Instant)
-
-/** Disjoint elapsed times in work, excluding cleanup. Pending operations include scheduling time. */
-public data class WorkerTiming(
-    val receivingNanos: Long = 0,
-    val sendingNanos: Long = 0,
-    val bothNanos: Long = 0,
-    val processingNanos: Long = 0,
+public class PendingOperation internal constructor(
+    public val operation: Operation,
+    public val channelPath: StromPath,
+    /** Wall-clock estimate derived from elapsed wait time. A clock adjustment can shift it between samples. */
+    public val since: Instant,
 )
 
-public data class WorkerSnapshot(
-    val path: StromPath,
-    val status: Status,
-    val startedAt: Instant?,
-    val finishedAt: Instant?,
-    val lastProgressAt: Instant?,
-    val received: Long,
-    val emitted: Long,
-    val pendingOperations: List<PendingOperation>,
-    val timing: WorkerTiming = WorkerTiming(),
+/**
+ * Disjoint elapsed times inside `work`, excluding cleanup. Pending operations include scheduling
+ * time. Concurrent operations of the same kind count once; overlapping sends and receives count
+ * only toward [bothNanos].
+ */
+public class WorkerTiming internal constructor(
+    public val receivingNanos: Long,
+    public val sendingNanos: Long,
+    public val bothNanos: Long,
+    /** Time without a pending Strom operation, including external I/O. This is not CPU time. */
+    public val processingNanos: Long,
+)
+
+public class WorkerSnapshot internal constructor(
+    public val path: StromPath,
+    public val status: Status,
+    public val startedAt: Instant?,
+    public val finishedAt: Instant?,
+    /** Last successful send or item taken, or null before the first transfer. */
+    public val lastProgressAt: Instant?,
+    public val received: Long,
+    public val emitted: Long,
+    /** Includes operations in structured child coroutines, so a worker can have several pending at once. */
+    public val pendingOperations: List<PendingOperation>,
+    public val timing: WorkerTiming,
 )
 
 // Children inherit the same worker and can operate on several ports concurrently.

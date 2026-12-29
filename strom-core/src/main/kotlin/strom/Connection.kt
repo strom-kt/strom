@@ -18,13 +18,25 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 public fun interface Input<out T> {
+    /**
+     * Iterate inside the declaring stage's `work` block or its structured children.
+     * `hasNext()` reserves an item; `next()` transfers ownership to the worker.
+     * Use a separate iterator for each reader.
+     */
     public operator fun iterator(): ChannelIterator<T>
 }
 
 public fun interface Output<in T> {
+    /**
+     * Calling a Strom output from its stage's worker transfers ownership of [value] to Strom,
+     * even if the send is cancelled or fails. Use the channel's `onUndelivered` to release
+     * discarded items. Calls outside the worker are rejected before ownership transfers.
+     * @throws AbandonedChannelException if all consumers have already returned.
+     */
     public suspend fun send(value: T)
 }
 
+/** The last consumer returned with unread items, or a producer tried to send after that consumer left. */
 public class AbandonedChannelException(public val path: StromPath, message: String) : IllegalStateException(message)
 
 /** A channel declaration. Each execution gets its own bounded queue. */

@@ -44,7 +44,15 @@ public class DagExecution internal constructor(
         notified?.await()
         return job.await()
     }
+
+    /** Requests cancellation without waiting for cleanup. [await] throws [CancellationException] on cancellation. */
     public fun cancel(): Unit = job.cancel()
+
+    /**
+     * Samples the execution without waiting for completion. Live counters can briefly disagree
+     * because nodes and channels are sampled separately. Once [ExecutionSnapshot.isFinal] is true,
+     * subsequent calls return the same immutable snapshot.
+     */
     public fun snapshot(): ExecutionSnapshot = if (result.isInitialized()) finalSnapshot else capture(isFinal = false)
 
     internal fun summary(): ExecutionSummary =
@@ -72,31 +80,40 @@ public class DagExecutionException internal constructor(
 ) : RuntimeException(snapshot.format(), cause)
 
 /** Strom returns snapshots with immutable collections, including those in nested nodes and workers. */
-public data class ExecutionSnapshot(
-    val id: UUID,
-    val topology: DagTopology,
-    val root: NodeSnapshot,
-    val channels: List<ChannelSnapshot>,
-    val firstFailure: Failure?,
-    val capturedAt: Instant,
-    val cleanupFailures: CleanupFailures = CleanupFailures(),
-    val cleanup: CleanupStats = CleanupStats(),
+public class ExecutionSnapshot internal constructor(
+    public val id: UUID,
+    public val topology: DagTopology,
+    public val root: NodeSnapshot,
+    public val channels: List<ChannelSnapshot>,
+    /** First recorded execution failure. A fatal cleanup error can fail the run with only [cleanupFailures] populated. */
+    public val firstFailure: Failure?,
+    public val capturedAt: Instant,
+    public val cleanupFailures: CleanupFailures,
+    public val cleanup: CleanupStats,
     /** Only true for the settled outcome. A live sample can observe a terminal root while sampling children. */
-    val isFinal: Boolean = false,
+    public val isFinal: Boolean,
 ) {
     /** Looks up a channel by [path] relative to the DAG root, for example `resolve/misses`. */
     public fun channel(path: String): ChannelSnapshot = channels.firstOrNull { it.path.format() == "${root.path}/$path" }
         ?: throw NoSuchElementException("No channel at ${root.path}/$path")
 }
 
-/** Completed callback attempts, including failures. Durations add across concurrent callbacks. */
-public data class CleanupStats(val callbacks: Long = 0, val undelivered: Long = 0, val totalNanos: Long = 0)
+/**
+ * [callbacks] counts completed `onCleanup` calls and [undelivered] counts completed `onUndelivered`
+ * calls, including failures. [totalNanos] sums both and can exceed elapsed time when calls overlap.
+ */
+public class CleanupStats internal constructor(
+    public val callbacks: Long,
+    public val undelivered: Long,
+    public val totalNanos: Long,
+)
 
 /** [count] includes all ordinary exceptions. [entries] holds the first ten, in recording order. */
-public data class CleanupFailures(
-    val count: Long = 0,
-    val entries: List<Failure> = emptyList(),
-    val fatal: Failure? = null,
+public class CleanupFailures internal constructor(
+    public val count: Long = 0,
+    public val entries: List<Failure> = emptyList(),
+    /** First cleanup [Error], excluded from [count] and [entries]. Channel cleanup defers propagation until the run ends. */
+    public val fatal: Failure? = null,
 ) {
     public val first: Failure? get() = entries.firstOrNull()
     public val omitted: Long get() = count - entries.size
@@ -109,11 +126,12 @@ private const val MESSAGE_LIMIT = 1024
 private fun Throwable.safeMessage(): String? = runCatching { message }.getOrNull()?.take(MESSAGE_LIMIT)
 
 /** [path] identifies the failing operation's owner, including the worker when applicable. */
-public data class Failure(
-    val path: StromPath,
-    val exceptionType: String,
-    val message: String?,
-    val occurredAt: Instant,
+public class Failure internal constructor(
+    public val path: StromPath,
+    public val exceptionType: String,
+    /** At most 1,024 characters, or null if absent or unreadable. May contain sensitive data. */
+    public val message: String?,
+    public val occurredAt: Instant,
 )
 
 internal class ExecutionReport {
@@ -170,7 +188,7 @@ internal class ExecutionReport {
         if (cause is Error) {
             val fatal = if (cleanupFailures.get().fatal == null) summary() else null
             synchronized(this) {
-                cleanupFailures.updateAndGet { if (it.fatal == null) it.copy(fatal = fatal) else it }
+                cleanupFailures.updateAndGet { if (it.fatal == null) CleanupFailures(it.count, it.entries, fatal) else it }
                 if (!deferFatal) failedPaths.add(path)
                 // Deferred channel errors must never crowd out the error that cancels the execution.
                 if (deferFatal) {
@@ -188,7 +206,7 @@ internal class ExecutionReport {
                 val entries = if (entry != null && it.entries.size < CLEANUP_LIMIT) {
                     java.util.List.copyOf(it.entries + entry)
                 } else it.entries
-                it.copy(count = it.count + 1, entries = entries)
+                CleanupFailures(it.count + 1, entries, it.fatal)
             }
         }
     }
@@ -243,34 +261,42 @@ private fun Throwable.containsFailure(target: Throwable): Boolean {
     return false
 }
 
+/** A worker or stage can finish its work but still become CANCELLED if a sibling fails during cleanup. */
 public enum class Status { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
+
+/** DRAINING means producers have finished but items remain. CLOSED does not imply that cleanup has finished. */
 public enum class ChannelStatus { OPEN, DRAINING, CLOSED, CANCELLED }
 
+/** A node threw [CancellationException] while its parent was still active, for example on a local timeout. */
 public class NodeExecutionException(public val path: StromPath, cause: CancellationException) :
     IllegalStateException("Node $path threw a cancellation exception while active", cause)
 
 /** Work reported across one stage's workers. [total] is null until set and may be less than [current]. */
 public data class Progress(val current: Long, val total: Long?)
 
-public data class NodeSnapshot(
-    val path: StromPath,
-    val status: Status,
-    val startedAt: Instant?,
-    val finishedAt: Instant?,
-    val workers: Int,
-    val activeWorkers: Int,
-    val received: Long,
-    val emitted: Long,
-    val children: List<NodeSnapshot>,
+/** A DAG has [children] and a stage has [workerSnapshots]. DAGs do not sum their children's transfer counts. */
+public class NodeSnapshot internal constructor(
+    public val path: StromPath,
+    public val status: Status,
+    public val startedAt: Instant?,
+    public val finishedAt: Instant?,
+    public val workers: Int,
+    /** Workers still RUNNING, including those waiting on channels or performing cleanup. */
+    public val activeWorkers: Int,
+    /** Items taken with `next()` across all inputs and workers. A successful `hasNext()` alone does not count. */
+    public val received: Long,
+    /** Sends that returned successfully across all outputs and workers, even if the item was later discarded. */
+    public val emitted: Long,
+    public val children: List<NodeSnapshot>,
     /** Latest channel transfer in this stage or its descendants. Reporting [progress] does not change it. */
-    val lastProgressAt: Instant?,
-    val workerSnapshots: List<WorkerSnapshot> = emptyList(),
+    public val lastProgressAt: Instant?,
+    public val workerSnapshots: List<WorkerSnapshot>,
     /** Messages taken by this stage across all workers, keyed by full input channel path. */
-    val receivedByChannel: Map<StromPath, Long> = emptyMap(),
+    public val receivedByChannel: Map<StromPath, Long>,
     /** Successful sends by this stage across all workers, keyed by full output channel path. */
-    val emittedByChannel: Map<StromPath, Long> = emptyMap(),
+    public val emittedByChannel: Map<StromPath, Long>,
     /** Last reported values across all workers, or null for DAGs and stages that never reported. */
-    val progress: Progress? = null,
+    public val progress: Progress?,
 ) {
     /** Looks up one immediate child by [name]. Chain calls for nested stages: `child("resolve").child("fetch")`. */
     public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path.last.name == name }
@@ -278,27 +304,33 @@ public data class NodeSnapshot(
 }
 
 /** Time by estimated buffer depth, from DAG channel startup until drained or cancelled. */
-public data class BufferTiming(val emptyNanos: Long, val partialNanos: Long, val fullNanos: Long)
+public class BufferTiming internal constructor(
+    public val emptyNanos: Long,
+    public val partialNanos: Long,
+    public val fullNanos: Long,
+)
 
-public data class ChannelSnapshot(
-    val path: StromPath,
-    val capacity: Int,
-    val producers: List<StromPath>,
-    val consumers: List<StromPath>,
-    val sent: Long,
-    val received: Long,
-    val pendingSends: Int,
-    val pendingReceives: Int,
-    val status: ChannelStatus,
-    val outstanding: Long,
-    val lastSentAt: Instant?,
-    val lastReceivedAt: Instant?,
+/** A successful send can still be discarded, so `sent - received` need not equal the queue depth. */
+public class ChannelSnapshot internal constructor(
+    public val path: StromPath,
+    public val capacity: Int,
+    public val producers: List<StromPath>,
+    public val consumers: List<StromPath>,
+    public val sent: Long,
+    public val received: Long,
+    public val pendingSends: Int,
+    public val pendingReceives: Int,
+    public val status: ChannelStatus,
+    /** Items registered for sending until taken by `next()` or discarded. Includes blocked sends and can exceed capacity. */
+    public val outstanding: Long,
+    public val lastSentAt: Instant?,
+    public val lastReceivedAt: Instant?,
     /** Discarded items queued for or currently running `onUndelivered`. */
-    val pendingCleanup: Long = 0,
+    public val pendingCleanup: Long,
     /** Rendezvous channels have no buffer. */
-    val bufferTiming: BufferTiming? = null,
+    public val bufferTiming: BufferTiming?,
 ) {
-    /** Exclude pending sends and items discarded after a successful send. */
+    /** Estimated buffer occupancy excluding pending sends. Concurrent transfers and iterator reservations can skew it. */
     public val estimatedDepth: Long get() = (outstanding - pendingSends).coerceIn(0L, capacity.toLong())
 }
 

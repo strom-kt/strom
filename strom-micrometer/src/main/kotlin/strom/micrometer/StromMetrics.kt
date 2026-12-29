@@ -19,7 +19,11 @@ import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
-/** Attach before starting executions. Use one collector per registry and meter namespace. */
+/**
+ * Attach before starting executions. Use one collector per registry and meter namespace.
+ * Construction starts a completion reader in [scope]. Call [collect] or [collectEvery] for
+ * live gauges. Keep the scope alive through [shutdown] so queued completions can be recorded.
+ */
 public class StromMetrics(
     private val registry: ExecutionRegistry,
     private val meterRegistry: MeterRegistry,
@@ -60,7 +64,10 @@ public class StromMetrics(
         gauges.update(live)
     }
 
-    /** Sample immediately and then at the given interval until closed or cancelled. */
+    /**
+     * Samples immediately, then waits [interval] between samples. Cancelling just this loop
+     * removes live gauges but leaves the completion reader running in its original scope.
+     */
     public suspend fun collectEvery(interval: Duration) {
         require(interval.isPositive() && interval.isFinite()) { "Collection interval must be positive and finite" }
         try {
@@ -78,6 +85,11 @@ public class StromMetrics(
     /** Stop accepting new completions. Use shutdown to wait for the queued events. */
     public override fun close(): Unit = subscription.close()
 
+    /**
+     * Stops accepting completions and waits for the reader to drain its queue. Unlike [close],
+     * this also reports reader failures, including [SubscriptionOverflowException].
+     * @throws strom.ConsumerShutdownTimeoutException if the reader exceeds [timeout].
+     */
     public suspend fun shutdown(timeout: Duration = 1.seconds) {
         subscription.shutdown(reader, timeout)
         reader.await()

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -12,6 +13,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SnapshotTest {
+    private fun ExecutionSnapshot.at(time: Instant) = ExecutionSnapshot(
+        id, topology, root, channels, firstFailure, time, cleanupFailures, cleanup, isFinal,
+    )
+
     @Test
     fun `progress follows completed transfers through nested DAGs and draining queues`() = runTest {
         val start = CompletableDeferred<Unit>()
@@ -36,7 +41,7 @@ class SnapshotTest {
         assertNull(waiting.channel("items").lastReceivedAt)
         assertNull(waiting.root.lastProgressAt)
         val read = waiting.root.child("nested").child("sink").workerSnapshots.single().pendingOperations.single()
-        val summary = waiting.copy(capturedAt = read.since.plusSeconds(12)).format()
+        val summary = waiting.at(read.since.plusSeconds(12)).format()
         assertTrue("nested  RUNNING\n    sink  RUNNING  workers=1/1" in summary)
         assertTrue("RECEIVE export/items for 12s" in summary)
         assertTrue("pendingReceives=1" in summary)
@@ -58,7 +63,7 @@ class SnapshotTest {
         val done = execution.snapshot()
         val final = done.channel("items")
         val text = done.format()
-        assertEquals(text, done.copy(capturedAt = done.capturedAt.plusSeconds(60)).format())
+        assertEquals(text, done.at(done.capturedAt.plusSeconds(60)).format())
         assertTrue("items  CLOSED  capacity=1  sent=2  received=2" in text)
         assertTrue("worker-1" !in text && "First failure" !in text)
         assertEquals(ChannelStatus.CLOSED, final.status)

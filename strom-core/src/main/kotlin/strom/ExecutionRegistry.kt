@@ -29,6 +29,11 @@ public class ExecutionRegistry internal constructor(
     private val maxRetainedExecutions: Int,
     private val clock: TimeSource,
 ) {
+    /**
+     * Keeps completed runs until [retention] expires or [maxRetainedExecutions] forces the oldest
+     * out. Neither limit applies to running executions. Zero retention disables history without
+     * disabling completion subscriptions.
+     */
     public constructor(retention: Duration = 7.days, maxRetainedExecutions: Int = 1000) :
         this(retention, maxRetainedExecutions, TimeSource.Monotonic)
 
@@ -59,6 +64,7 @@ public class ExecutionRegistry internal constructor(
         return finished[id]?.summary ?: running[id]?.summary()
     }
 
+    /** Samples runs listed as active at the start of the query. Some may finish while being sampled. */
     public fun runningSnapshots(): List<ExecutionSnapshot> =
         synchronized(this) { running.values.toList() }.map { it.snapshot() }
 
@@ -68,6 +74,7 @@ public class ExecutionRegistry internal constructor(
         return finished.values.map { it.snapshot }
     }
 
+    /** Samples a live run or returns its retained final snapshot. Returns null for unknown or evicted IDs. */
     public fun snapshot(id: UUID): ExecutionSnapshot? {
         val execution = synchronized(this) {
             evict()
@@ -77,7 +84,11 @@ public class ExecutionRegistry internal constructor(
         return execution?.snapshot()
     }
 
-    /** Each subscription receives future completions through its own bounded queue. */
+    /**
+     * Delivers future completions without replaying retained runs. A completion that arrives
+     * while the queue is full disconnects only this subscriber. Its reader drains the queue and
+     * then throws [SubscriptionOverflowException].
+     */
     @Synchronized public fun subscribe(name: String, capacity: Int = 1000): CompletionSubscription {
         require(name.isNotBlank()) { "A completion consumer needs a name" }
         require(capacity in 1 until Int.MAX_VALUE) { "Expected a positive bounded capacity for $name" }

@@ -205,7 +205,10 @@ class OwnershipTest {
         resume.complete(Unit)
         assertFailsWith<CancellationException> { run.await() }
         assertEquals((1..30).toList(), released.sorted())
-        assertEquals(CleanupFailures(), run.snapshot().cleanupFailures)
+        val cleanup = run.snapshot().cleanupFailures
+        assertEquals(0L, cleanup.count)
+        assertTrue(cleanup.entries.isEmpty())
+        assertNull(cleanup.fatal)
     }
 
     @Test

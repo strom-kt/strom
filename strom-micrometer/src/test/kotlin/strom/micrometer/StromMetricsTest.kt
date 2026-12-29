@@ -23,14 +23,12 @@ import strom.ChannelStatus
 import strom.DagExecutionException
 import strom.ExecutionRegistry
 import strom.ExecutionSnapshot
-import strom.Operation
-import strom.PendingOperation
 import strom.Status
 import strom.SubscriptionOverflowException
 import strom.dag
 import strom.format
 import java.time.Instant
-import java.util.UUID
+import java.time.temporal.ChronoUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -64,30 +62,45 @@ class StromMetricsTest {
 
     @Test
     fun `maximum ages in seconds expose a stalled worker despite recent stage progress`() = runTest {
-        val now = Instant.parse("2026-01-01T00:01:00Z")
-        val template = dag("export") {
-            val items = channel<Int>("items")
-            stage("send", workers = 2) { to(items); work {} }
-            stage("save") { from(items); work {} }
-        }.start(this).await()
-        fun sample(age: Long): ExecutionSnapshot {
-            val start = now.minusSeconds(age)
-            val pending = PendingOperation(Operation.SEND, template.channel("items").path, start.plusMillis(500))
-            val send = template.root.child("send")
-            val (first, second) = send.workerSnapshots
-            val stuck = first.copy(status = Status.RUNNING, startedAt = start, finishedAt = null, pendingOperations = listOf(pending))
-            val busy = second.copy(status = Status.RUNNING, startedAt = start, finishedAt = null, lastProgressAt = now)
-            val stage = send.copy(status = Status.RUNNING, activeWorkers = 2, lastProgressAt = now, workerSnapshots = listOf(stuck, busy))
-            val root = template.root.copy(status = Status.RUNNING, children = listOf(stage), lastProgressAt = now)
-            return template.copy(id = UUID.randomUUID(), root = root, capturedAt = now, isFinal = false)
+        val drain = CompletableDeferred<Unit>()
+        val pipeline = dag("export") {
+            val items = channel<Int>("items", 0)
+            stage("send", workers = 2) {
+                val output = to(items)
+                work { output.send(1); awaitCancellation() }
+            }
+            stage("save") {
+                val input = from(items)
+                work { drain.await(); for (item in input) awaitCancellation() }
+            }
         }
+        val older = pipeline.start(this)
+        testScheduler.runCurrent()
+        // Snapshot timestamps use real time, independent of the test scheduler.
+        withContext(Dispatchers.Default) { delay(20) }
+        val newer = pipeline.start(this)
+        testScheduler.runCurrent()
+        drain.complete(Unit)
+        testScheduler.runCurrent()
+        val recent = newer.snapshot()
+        val old = older.snapshot()
+        older.cancel()
+        newer.cancel()
+
+        fun ExecutionSnapshot.age(since: Instant) = since.until(capturedAt, ChronoUnit.NANOS) / 1_000_000 / 1000.0
+        fun ExecutionSnapshot.stalled() = root.child("send").workerSnapshots.single { it.pendingOperations.isNotEmpty() }
+        fun ExecutionSnapshot.sendAge() = age(stalled().pendingOperations.single().since)
+        assertTrue(old.sendAge() > recent.sendAge())
         val live = LiveGauges(meters)
-        live.update(listOf(sample(40), sample(3)))
-        assertEquals(0.0, gauge("execution.progress.age.max"))
-        assertEquals(40.0, gauge("stage.worker.progress.age.max"))
-        assertEquals(39.5, gauge("channel.send.age.max"))
-        live.update(listOf(sample(3)))
-        assertEquals(2.5, gauge("channel.send.age.max"))
+        val samples = listOf(old, recent)
+        live.update(samples)
+        val progressAge = samples.maxOf { it.age(it.root.lastProgressAt!!) }
+        val workerAge = meters.get("strom.stage.worker.progress.age.max").tag("stage", "send").gauge().value()
+        assertEquals(progressAge, gauge("execution.progress.age.max"))
+        assertEquals(old.age(old.stalled().startedAt!!), workerAge)
+        assertEquals(old.sendAge(), gauge("channel.send.age.max"))
+        live.update(listOf(recent))
+        assertEquals(recent.sendAge(), gauge("channel.send.age.max"))
     }
 
     @Test
