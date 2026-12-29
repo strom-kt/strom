@@ -98,8 +98,13 @@ class BlueprintTest {
         assertEquals(pipeline.id, pipeline.run().topology.id)
         assertSame(pipeline.topology, pipeline.run().topology)
         val route = pipeline.topology.channels.single()
-        assertEquals(listOf("export/nested/read \"data\"\nend"), route.producers)
-        assertEquals(listOf("export/rows"), route.consumers)
+        assertEquals(listOf("export/nested/read \"data\"\nend"), route.producers.map { it.format() })
+        assertEquals(listOf("export/rows"), route.consumers.map { it.format() })
+        assertEquals(listOf(pipeline.topology.root.children.last().path), route.consumers)
+        assertEquals(setOf(route.path), setOf(other.topology.channels.single().path))
+        assertFailsWith<UnsupportedOperationException> { (route.path.segments as MutableList<*>).clear() }
+        assertEquals(pipeline.topology.root.path, route.path.parent)
+        assertEquals(null, pipeline.topology.root.path.parent)
         val diagram = pipeline.toMermaid()
         assertEquals(diagram, other.toMermaid())
         assertContains(diagram, "read #34;data#34; end")
@@ -121,7 +126,7 @@ class BlueprintTest {
         }
         val failure = assertFailsWith<DagExecutionException> { pipeline.run() }
         assertContains(failure.cause?.message.orEmpty(), "dag:export/stage:download")
-        assertEquals("export/upload/worker-1", failure.snapshot.firstFailure?.path)
+        assertEquals("export/upload/worker-1", failure.snapshot.firstFailure?.path?.format())
     }
 
     @Test
@@ -169,7 +174,7 @@ class BlueprintTest {
         assertEquals(1, declarations)
         assertEquals((1..runs).associateWith { 17 }, totals)
         assertEquals(List(runs) { 17L }, results.map { it.channel("rows").received })
-        assertEquals(List(runs) { 17L }, results.map { it.root.child("write").receivedByChannel["export/rows"] })
+        assertEquals(List(runs) { 17L }, results.map { it.root.child("write").receivedByChannel[it.channel("rows").path] })
         assertEquals(topology, pipeline.format())
     }
 
@@ -201,11 +206,14 @@ class BlueprintTest {
                 }
             }
         }
-        val root = pipeline.run().root
-        assertEquals(mapOf("export/rows" to 4L, "export/errors" to 2L), root.child("fetch").emittedByChannel)
+        val snapshot = pipeline.run()
+        val root = snapshot.root
+        val rowsPath = snapshot.channel("rows").path
+        val errorsPath = snapshot.channel("errors").path
+        assertEquals(mapOf(rowsPath to 4L, errorsPath to 2L), root.child("fetch").emittedByChannel)
         assertEquals(6L, root.child("fetch").emitted)
-        assertEquals(mapOf("export/rows" to 1L, "export/errors" to 0L), root.child("lookup").emittedByChannel)
-        assertEquals(mapOf("export/rows" to 5L, "export/errors" to 2L), root.child("write").receivedByChannel)
+        assertEquals(mapOf(rowsPath to 1L, errorsPath to 0L), root.child("lookup").emittedByChannel)
+        assertEquals(mapOf(rowsPath to 5L, errorsPath to 2L), root.child("write").receivedByChannel)
         assertEquals(7L, root.child("write").received)
     }
 
@@ -234,7 +242,7 @@ class BlueprintTest {
             }
         }
         val failure = assertFailsWith<DagExecutionException> { pipeline.run() }
-        assertEquals("export/nested", failure.snapshot.firstFailure?.path)
+        assertEquals("export/nested", failure.snapshot.firstFailure?.path?.format())
         assertEquals("cannot open output", failure.cause?.message)
         assertEquals(listOf("flush", "second", "first"), events)
         fail = false

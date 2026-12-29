@@ -14,9 +14,9 @@ public fun ExecutionSnapshot.format(): String = buildString {
     append("\nExecution: $id")
 
     fun stages(parent: NodeSnapshot, indent: String) {
-        val width = parent.children.maxOfOrNull { it.path.substringAfterLast('/').length } ?: return
+        val width = parent.children.maxOfOrNull { it.path.last.name.length } ?: return
         for (stage in parent.children) {
-            val name = stage.path.substringAfterLast('/').padEnd(width)
+            val name = stage.path.last.name.padEnd(width)
             append("\n$indent$name  ${stage.status}")
             if (stage.workers == 0) {
                 stages(stage, "$indent  ")
@@ -31,7 +31,7 @@ public fun ExecutionSnapshot.format(): String = buildString {
             }
             for (worker in stage.workerSnapshots) {
                 if (worker.status != Status.RUNNING) continue
-                append("\n$indent  ${worker.path.substringAfterLast('/')}")
+                append("\n$indent  worker-${worker.path.last.name}")
                 (worker.lastProgressAt ?: worker.startedAt)?.let { append("  no progress for ${elapsed(it)}") }
                 for (pending in worker.pendingOperations) {
                     append("  ${pending.operation} ${pending.channelPath} for ${elapsed(pending.since)}")
@@ -46,9 +46,9 @@ public fun ExecutionSnapshot.format(): String = buildString {
     }
     if (channels.isNotEmpty()) {
         append("\n\nChannels")
-        val width = channels.maxOf { it.path.substringAfter('/').length }
+        val width = channels.maxOf { it.path.format().substringAfter('/').length }
         for (channel in channels) {
-            val name = channel.path.substringAfter('/').padEnd(width)
+            val name = channel.path.format().substringAfter('/').padEnd(width)
             append("\n  $name  ${channel.status}  capacity=${channel.capacity}")
             append("  sent=${channel.sent}  received=${channel.received}")
             if (channel.status == ChannelStatus.OPEN || channel.status == ChannelStatus.DRAINING) {
@@ -59,21 +59,21 @@ public fun ExecutionSnapshot.format(): String = buildString {
         }
     }
 
-    fun failure(path: String, type: String, message: String?) {
-        append("\n  $path  $type")
-        if (message != null) append(": ").append(message.lineSequence().joinToString("\n    "))
+    fun failure(details: Failure, includeTypes: Boolean) {
+        append("\n  ${details.path.format(includeTypes)}  ${details.exceptionType}")
+        details.message?.let { append(": ").append(it.lineSequence().joinToString("\n    ")) }
     }
     firstFailure?.let {
         append("\n\nFirst failure")
-        failure(it.path, it.exceptionType, it.message)
+        failure(it, includeTypes = false)
     }
     if (cleanupFailures.count > 0) {
         append("\n\nCleanup failures: ${cleanupFailures.count}")
-        cleanupFailures.entries.forEach { failure(it.path, it.exceptionType, it.message) }
+        cleanupFailures.entries.forEach { failure(it, includeTypes = true) }
         if (cleanupFailures.omitted > 0) append("\n  ${cleanupFailures.omitted} more omitted")
     }
     cleanupFailures.fatal?.let {
         append("\n\nFatal cleanup error")
-        failure(it.path, it.exceptionType, it.message)
+        failure(it, includeTypes = true)
     }
 }

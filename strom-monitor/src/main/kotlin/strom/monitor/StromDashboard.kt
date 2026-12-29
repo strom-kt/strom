@@ -3,7 +3,10 @@ package strom.monitor
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonPrimitive
 import com.google.gson.JsonSerializer
+import strom.CleanupFailures
 import strom.ExecutionRegistry
+import strom.Failure
+import strom.StromPath
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.HexFormat
@@ -52,9 +55,19 @@ public class StromDashboard internal constructor(
         }
     }
 
-    private val json = GsonBuilder().registerTypeAdapter(
-        Instant::class.java, JsonSerializer<Instant> { instant, _, _ -> JsonPrimitive(instant.toString()) },
-    ).create()
+    private val json = GsonBuilder()
+        .registerTypeAdapter(Instant::class.java, JsonSerializer<Instant> { instant, _, _ -> JsonPrimitive(instant.toString()) })
+        .registerTypeAdapter(StromPath::class.java, JsonSerializer<StromPath> { path, _, _ -> JsonPrimitive(path.format()) })
+        .registerTypeAdapter(CleanupFailures::class.java, JsonSerializer<CleanupFailures> { cleanup, _, context ->
+            fun entry(failure: Failure) = context.serialize(failure).asJsonObject.apply {
+                addProperty("path", failure.path.format(includeTypes = true))
+            }
+            context.serialize(mapOf(
+                "count" to cleanup.count,
+                "entries" to cleanup.entries.map(::entry),
+                "fatal" to cleanup.fatal?.let(::entry),
+            ))
+        }).create()
     private val responses = linkedMapOf<UUID, Response>()
     private val page by lazy { Assets.template.replace("{{mount}}", prefix) }
 

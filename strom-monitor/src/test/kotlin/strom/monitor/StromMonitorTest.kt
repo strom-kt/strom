@@ -3,6 +3,7 @@ package strom.monitor
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
+import strom.DagExecutionException
 import strom.ExecutionRegistry
 import strom.dag
 import java.net.Socket
@@ -22,6 +23,28 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TestTimeSource
 
 class StromMonitorTest {
+    @Test
+    fun `dashboard keeps plain diagram paths and distinguishes cleanup owners`() = runTest {
+        val registry = ExecutionRegistry()
+        val pipeline = dag("export") {
+            val rows = channel<Int>("rows")
+            stage("rows") {
+                to(rows)
+                work { onCleanup { error("close") }; error("read") }
+            }
+            stage("save") { from(rows); work {} }
+        }
+        val id = assertFailsWith<DagExecutionException> { pipeline.run(registry) }.snapshot.id
+        val response = StromDashboard(registry).get("/api/executions/$id")
+        val run = JsonParser.parseString(response.body.decodeToString()).asJsonObject
+        assertEquals("export/rows/worker-1", run["firstFailure"].asJsonObject["path"].asString)
+        val cleanup = run["cleanupFailures"].asJsonObject["entries"].asJsonArray.single().asJsonObject
+        assertEquals("dag:export/stage:rows/worker:1", cleanup["path"].asString)
+        val stage = run["root"].asJsonObject["children"].asJsonArray[0].asJsonObject
+        assertEquals("export/rows", stage["path"].asString)
+        assertEquals(0, stage["emittedByChannel"].asJsonObject["export/rows"].asInt)
+    }
+
     @Test
     fun `embedded routes stay under the mount and callers cannot change cached snapshots`() = runTest {
         val registry = ExecutionRegistry()

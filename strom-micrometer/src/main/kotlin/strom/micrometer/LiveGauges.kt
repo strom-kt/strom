@@ -23,7 +23,7 @@ internal class LiveGauges(private val meters: MeterRegistry) {
 
         for (snapshot in live) {
             val root = snapshot.root
-            val dag = Tags.of("dag", root.path)
+            val dag = Tags.of("dag", root.path.format())
             fun age(name: String, tags: Tags, since: Instant?) {
                 val seconds = since?.let { Duration.between(it, snapshot.capturedAt).toMillis().coerceAtLeast(0) / 1000.0 }
                 next.merge(Key(name, tags), seconds ?: 0.0, ::maxOf)
@@ -32,21 +32,21 @@ internal class LiveGauges(private val meters: MeterRegistry) {
             sum("strom.execution.running", dag, 1)
             age("strom.execution.progress.age.max", dag, root.lastProgressAt ?: root.startedAt)
             root.forEachStage { stage ->
-                val tags = dag.and("stage", stage.path.relativeTo(root))
+                val tags = dag.and("stage", stage.path.relativeName())
                 sum("strom.stage.instances", tags, if (stage.status == Status.RUNNING) 1 else 0)
                 sum("strom.stage.workers.active", tags, stage.activeWorkers)
                 for (worker in stage.workerSnapshots) {
                     if (worker.status != Status.RUNNING) continue
                     age("strom.stage.worker.progress.age.max", tags, worker.lastProgressAt ?: worker.startedAt)
                     for (pending in worker.pendingOperations) {
-                        val channel = dag.and("channel", pending.channelPath.relativeTo(root))
+                        val channel = dag.and("channel", pending.channelPath.relativeName())
                         val direction = if (pending.operation == Operation.SEND) "send" else "receive"
                         age("strom.channel.$direction.age.max", channel, pending.since)
                     }
                 }
             }
             for (channel in snapshot.channels) {
-                val tags = dag.and("channel", channel.path.relativeTo(root))
+                val tags = dag.and("channel", channel.path.relativeName())
                 sum("strom.channel.pending.sends", tags, channel.pendingSends)
                 sum("strom.channel.pending.receives", tags, channel.pendingReceives)
                 sum("strom.channel.pending.cleanup", tags, channel.pendingCleanup)

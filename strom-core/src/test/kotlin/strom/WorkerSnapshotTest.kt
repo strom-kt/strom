@@ -34,7 +34,7 @@ class WorkerSnapshotTest {
                 work {
                     val failure = assertFailsWith<DagExecutionException> { inner.run() }
                     assertIs<IllegalStateException>(failure.cause)
-                    assertEquals("import/process", failure.snapshot.firstFailure?.path)
+                    assertEquals("import/process", failure.snapshot.firstFailure?.path?.format())
                     assertEquals(0L, failure.snapshot.channel("rows").received)
                 }
             }
@@ -85,7 +85,7 @@ class WorkerSnapshotTest {
             }.run()
         }
         assertIs<IllegalStateException>(failure.cause)
-        assertEquals("export/read", failure.snapshot.firstFailure?.path)
+        assertEquals("export/read", failure.snapshot.firstFailure?.path?.format())
         assertEquals(0L, failure.snapshot.channel("items").outstanding)
     }
 
@@ -112,7 +112,7 @@ class WorkerSnapshotTest {
                 }
             }.run()
         }
-        assertIs<AbandonedQueueException>(failure.cause)
+        assertIs<AbandonedChannelException>(failure.cause)
         assertEquals(listOf(1), discarded)
         assertEquals(2L, failure.snapshot.cleanupFailures.count)
     }
@@ -148,11 +148,13 @@ class WorkerSnapshotTest {
         assertEquals(1L, live.channel("misses").estimatedDepth)
         val send = producer.pendingOperations.single()
         assertEquals(Operation.SEND, send.operation)
-        assertEquals("cache/misses", send.channelPath)
+        assertEquals("cache/misses", send.channelPath.format())
+        assertEquals(live.channel("misses").path, send.channelPath)
         assertTrue(send.since in assertNotNull(producer.startedAt)..live.capturedAt)
         val read = live.root.child("merge").workerSnapshots.single().pendingOperations.single()
         assertEquals(Operation.RECEIVE, read.operation)
-        assertEquals("cache/hits", read.channelPath)
+        assertEquals("cache/hits", read.channelPath.format())
+        assertEquals(live.channel("hits").path, read.channelPath)
         execution.cancel()
         assertFailsWith<CancellationException> { execution.await() }
         for (stage in execution.snapshot().root.children) {
@@ -212,7 +214,7 @@ class WorkerSnapshotTest {
         }.start(this)
         testScheduler.runCurrent()
         val reads = execution.snapshot().root.child("merge").workerSnapshots.single().pendingOperations
-        assertEquals(setOf("cache/hits", "cache/misses"), reads.map { it.channelPath }.toSet())
+        assertEquals(setOf("cache/hits", "cache/misses"), reads.map { it.channelPath.format() }.toSet())
         ready.complete(Unit)
         execution.await()
         val worker = execution.snapshot().root.child("merge").workerSnapshots.single()

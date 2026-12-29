@@ -14,7 +14,7 @@ public fun interface Stage {
 public class Work internal constructor(internal val block: suspend WorkerScope.() -> Unit)
 
 // The DSL returns a Stage during wiring and a Work during initialization.
-internal class WorkDefinition<T : Any>(private val path: String) {
+internal class WorkDefinition<T : Any>(private val path: StromPath) {
     private var defined: T? = null
 
     @Synchronized
@@ -32,7 +32,7 @@ internal class WorkDefinition<T : Any>(private val path: String) {
 
 /** A blueprint handle. Read its value in the declaring scope or a descendant during execution. */
 public class Resource<T> internal constructor(
-    internal val declaredIn: String,
+    internal val declaredIn: StromPath,
     internal val create: suspend CleanupScope.() -> T,
 )
 
@@ -61,7 +61,7 @@ internal class StageProgress {
 
 /** Resources registered here outlive all workers of this stage. */
 public class StageScope internal constructor(
-    path: String,
+    path: StromPath,
     parent: CleanupScope,
     private val progress: StageProgress,
 ) : CleanupScope(parent) {
@@ -97,7 +97,7 @@ public class WorkerScope internal constructor(private val stage: StageScope) : C
 /** Cleanup operations for the current resource owner. */
 @StromDsl
 public class CleanupContext internal constructor(
-    private val path: String,
+    private val path: StromPath,
     private val report: ExecutionReport,
     private val scope: CleanupScope,
     private val deferFatal: Boolean = false,
@@ -142,7 +142,7 @@ public sealed class CleanupScope(private val parent: CleanupScope?) {
         val local = values
         if (local != null && local.containsKey(resource)) return local[resource] as T
         return checkNotNull(parent) {
-            "Resource declared in ${resource.declaredIn} is not initialized in this scope or its ancestors"
+            "Resource declared in ${resource.declaredIn.format(includeTypes = true)} is not initialized in this scope or its ancestors"
         }.resolve(resource)
     }
 
@@ -158,7 +158,7 @@ public sealed class CleanupScope(private val parent: CleanupScope?) {
         checkNotNull(callbacks) { "Cleanup has already started" }.add(callback)
     }
 
-    internal suspend fun cleanup(path: String, report: ExecutionReport) {
+    internal suspend fun cleanup(path: StromPath, report: ExecutionReport) {
         val stack = synchronized(this) { checkNotNull(callbacks).also { callbacks = null } }
         val context = CleanupContext(path, report, this)
         for (callback in stack.asReversed()) {

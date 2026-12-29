@@ -133,8 +133,16 @@ class ExecutionTest {
                 assertEquals(run.id, snapshot.id)
                 assertEquals(snapshot.format(), thrown.message)
                 val failure = assertNotNull(snapshot.firstFailure)
-                assertEquals("export/resolve/fetch/worker-2", failure.path)
-                assertEquals(2, failure.worker)
+                assertEquals("export/resolve/fetch/worker-2", failure.path.format())
+                assertEquals("dag:export/dag:resolve/stage:fetch/worker:2", failure.path.format(includeTypes = true))
+                assertEquals(PathSegment(NodeType.WORKER, "2"), failure.path.last)
+                assertEquals(
+                    listOf(NodeType.DAG, NodeType.DAG, NodeType.STAGE, NodeType.WORKER),
+                    failure.path.segments.map { it.type },
+                )
+                val stage = snapshot.root.child("resolve").child("fetch")
+                assertEquals(stage.path, failure.path.parent)
+                assertEquals(stage.workerSnapshots[1].path, failure.path)
                 assertEquals("fetch failed", failure.message)
                 assertEquals(IllegalStateException::class.java.name, failure.exceptionType)
                 assertTrue("${failure.path}  java.lang.IllegalStateException: fetch failed" in snapshot.format())
@@ -155,9 +163,10 @@ class ExecutionTest {
         supervisorScope {
             val execution = pipeline.start(this)
             val thrown = assertFailsWith<DagExecutionException> { execution.await() }
-            val failure = assertIs<StageExecutionException>(thrown.cause)
+            val failure = assertIs<NodeExecutionException>(thrown.cause)
             assertTrue(failure.cause is TimeoutCancellationException)
-            assertEquals("export/resolve/fetch", failure.stagePath)
+            assertEquals("export/resolve/fetch", failure.path.format())
+            assertEquals(NodeType.STAGE, failure.path.last.type)
             assertEquals(TimeoutCancellationException::class.java.name, execution.snapshot().firstFailure?.exceptionType)
             val root = execution.snapshot().root
             assertEquals(Status.FAILED, root.status)
@@ -182,8 +191,9 @@ class ExecutionTest {
             }
         }
         val thrown = assertFailsWith<DagExecutionException> { pipeline.run() }
-        val failure = assertIs<StageExecutionException>(thrown.cause)
-        assertEquals("export/fetch", failure.stagePath)
+        val failure = assertIs<NodeExecutionException>(thrown.cause)
+        assertEquals("export/fetch", failure.path.format())
+        assertEquals(NodeType.STAGE, failure.path.last.type)
         assertTrue(failure.cause is TimeoutCancellationException)
     }
 
@@ -212,12 +222,14 @@ class ExecutionTest {
         supervisorScope {
             val execution = pipeline.start(this)
             val thrown = assertFailsWith<DagExecutionException> { withTimeout(1000) { execution.await() } }
-            val failure = assertIs<AbandonedQueueException>(thrown.cause)
-            assertEquals("export/items", failure.queuePath)
+            val failure = assertIs<AbandonedChannelException>(thrown.cause)
+            assertEquals("export/items", failure.path.format())
+            assertEquals(execution.snapshot().channel("items").path, failure.path)
+            assertEquals(NodeType.CHANNEL, failure.path.last.type)
             if (capacity == 10) {
                 val origin = assertNotNull(execution.snapshot().firstFailure)
-                assertEquals("export/takeOne", origin.path)
-                assertNull(origin.worker)
+                assertEquals("export/takeOne", origin.path.format())
+                assertEquals(NodeType.STAGE, origin.path.last.type)
             }
         }
     }
@@ -243,8 +255,9 @@ class ExecutionTest {
         supervisorScope {
             val execution = pipeline(true).start(this)
             val thrown = assertFailsWith<DagExecutionException> { execution.await() }
-            val failure = assertIs<AbandonedQueueException>(thrown.cause)
-            assertEquals("export/items", failure.queuePath)
+            val failure = assertIs<AbandonedChannelException>(thrown.cause)
+            assertEquals("export/items", failure.path.format())
+            assertEquals(execution.snapshot().channel("items").path, failure.path)
             assertEquals(0L, execution.snapshot().channel("items").outstanding)
         }
     }
@@ -406,7 +419,7 @@ class ExecutionTest {
         outer.await()
         assertEquals(listOf(42), values)
         val snapshot = outer.snapshot()
-        assertEquals(listOf("outer/process"), snapshot.root.children.map { it.path })
+        assertEquals(listOf("outer/process"), snapshot.root.children.map { it.path.format() })
         val child = assertFailsWith<NoSuchElementException> { snapshot.root.child("inner") }
         assertTrue("outer/inner" in child.message.orEmpty())
         val channel = assertFailsWith<NoSuchElementException> { snapshot.channel("missing") }
@@ -433,12 +446,13 @@ class ExecutionTest {
         val process = dag("export") { stage("process") { work { download.run() } } }
         val outer = assertFailsWith<DagExecutionException> { process.run() }
         val inner = assertIs<DagExecutionException>(outer.cause)
-        val stage = assertIs<StageExecutionException>(inner.cause)
+        val stage = assertIs<NodeExecutionException>(inner.cause)
+        assertEquals(inner.snapshot.root.child("download").path, stage.path)
         val timeout = assertIs<TimeoutCancellationException>(stage.cause)
         val original = assertNotNull(inner.snapshot.firstFailure)
         val reported = assertNotNull(outer.snapshot.firstFailure)
-        assertEquals("import/download/worker-1", original.path)
-        assertEquals("export/process/worker-1", reported.path)
+        assertEquals("import/download/worker-1", original.path.format())
+        assertEquals("export/process/worker-1", reported.path.format())
         assertEquals(timeout.javaClass.name, reported.exceptionType)
         assertEquals(original.message, reported.message)
         assertTrue(outer.snapshot.format().contains("${timeout.javaClass.name}: ${original.message}"))
@@ -450,10 +464,10 @@ class ExecutionTest {
         val outer = dag("outer") { stage("process") { work { inner.run() } } }
         val thrown = assertFailsWith<DagExecutionException> { outer.run() }
         val nested = assertIs<DagExecutionException>(thrown.cause)
-        assertEquals("inner/save/worker-1", nested.snapshot.firstFailure?.path)
+        assertEquals("inner/save/worker-1", nested.snapshot.firstFailure?.path?.format())
         val cause = assertIs<IllegalStateException>(nested.cause)
         val failure = assertNotNull(thrown.snapshot.firstFailure)
-        assertEquals("outer/process/worker-1", failure.path)
+        assertEquals("outer/process/worker-1", failure.path.format())
         assertEquals(cause.javaClass.name, failure.exceptionType)
         assertEquals(cause.message, failure.message)
         assertEquals("  outer/process/worker-1  java.lang.IllegalStateException: disk full\n    retry later",

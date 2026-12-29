@@ -97,7 +97,7 @@ class ExportTest {
         assertEquals("storage unavailable", failure.cause?.message)
         val snapshot = failure.snapshot
         assertEquals(execution.id, snapshot.id)
-        assertEquals("catalog/upload/worker-1", snapshot.firstFailure?.path)
+        assertEquals("catalog/upload/worker-1", snapshot.firstFailure?.path?.format())
         assertEquals(Status.CANCELLED, snapshot.root.child("partition").status)
         assertEquals(listOf(input), dir.listDirectoryEntries())
     }

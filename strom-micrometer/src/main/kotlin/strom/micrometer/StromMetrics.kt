@@ -11,6 +11,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import strom.ExecutionRegistry
 import strom.ExecutionSnapshot
 import strom.NodeSnapshot
+import strom.NodeType
+import strom.StromPath
 import strom.SubscriptionOverflowException
 import java.time.Duration as Elapsed
 import java.util.UUID
@@ -86,15 +88,14 @@ public class StromMetrics(
         recordCounters(snapshot)
         previous.remove(snapshot.id)
         val root = snapshot.root
-        val tags = Tags.of("dag", root.path)
+        val tags = Tags.of("dag", root.path.format())
         val end = root.finishedAt ?: snapshot.capturedAt
         val elapsed = Elapsed.between(root.startedAt ?: end, end).coerceAtLeast(Elapsed.ZERO)
         meterRegistry.timer("strom.execution.duration", tags.and("outcome", root.status.name.lowercase())).record(elapsed)
-        snapshot.firstFailure?.let { failure ->
-            root.forEachStage { stage ->
-                if (stage.path == failure.stagePath) {
-                    meterRegistry.counter("strom.stage.failures", tags.and("stage", stage.path.relativeTo(root))).increment()
-                }
+        snapshot.firstFailure?.path?.let { path ->
+            val owner = if (path.last.type == NodeType.WORKER) path.parent else path
+            if (owner != null && owner.last.type == NodeType.STAGE) {
+                meterRegistry.counter("strom.stage.failures", tags.and("stage", owner.relativeName())).increment()
             }
         }
         if (snapshot.cleanupFailures.fatal != null) {
@@ -111,22 +112,22 @@ public class StromMetrics(
         }
 
         val root = snapshot.root
-        val dag = Tags.of("dag", root.path)
+        val dag = Tags.of("dag", root.path.format())
         increment("strom.execution.cleanup.failures", dag, snapshot.cleanupFailures.count)
         root.forEachStage { stage ->
-            val tags = dag.and("stage", stage.path.relativeTo(root))
+            val tags = dag.and("stage", stage.path.relativeName())
             increment("strom.stage.received", tags, stage.received)
             increment("strom.stage.emitted", tags, stage.emitted)
         }
         for (channel in snapshot.channels) {
-            val tags = dag.and("channel", channel.path.relativeTo(root))
+            val tags = dag.and("channel", channel.path.relativeName())
             increment("strom.channel.sent", tags, channel.sent)
             increment("strom.channel.received", tags, channel.received)
         }
     }
 }
 
-internal fun String.relativeTo(root: NodeSnapshot): String = removePrefix("${root.path}/")
+internal fun StromPath.relativeName(): String = segments.subList(1, segments.size).joinToString("/") { it.name }
 
 internal fun NodeSnapshot.forEachStage(action: (NodeSnapshot) -> Unit) {
     if (workers > 0) action(this) else children.forEach { it.forEachStage(action) }

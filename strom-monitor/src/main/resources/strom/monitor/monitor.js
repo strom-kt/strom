@@ -387,9 +387,8 @@ function failures(run) {
     $('#cleanup').textContent = `Cleanup · onCleanup: ${stats.callbacks} · onUndelivered: ${stats.undelivered} · ${elapsed(stats.totalNanos)} combined · Exceptions: ${cleanup.count}${cleanup.fatal ? ' · fatal error' : ''}`
   }
   const messages = [run.firstFailure, ...cleanup.entries, cleanup.fatal].filter(Boolean).map(f => {
-    const path = f.path || f.stagePath + (f.worker == null ? '' : `/worker-${f.worker}`)
     const kind = f === run.firstFailure ? 'Execution' : f === cleanup.fatal ? 'Fatal cleanup' : 'Cleanup'
-    return `${kind} · ${time(f.occurredAt)} · ${path}: ${f.exceptionType}: ${f.message || ''}`
+    return `${kind} · ${time(f.occurredAt)} · ${f.path}: ${f.exceptionType}: ${f.message || ''}`
   })
   if (cleanup.count > cleanup.entries.length) messages.push(`${cleanup.count - cleanup.entries.length} more cleanup failures`)
   $('#errors').innerHTML = messages.map(m => `<div class="error">${text(m)}</div>`).join('')

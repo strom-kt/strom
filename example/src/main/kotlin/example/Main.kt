@@ -98,11 +98,11 @@ class Monitor(private val run: DagExecution) : AutoCloseable {
         if (cleanup.count > 0) {
             appendLine("Cleanup failures: ${cleanup.count} (${cleanup.omitted} omitted)")
             for (entry in cleanup.entries) {
-                appendLine("  ${entry.path} ${entry.exceptionType}: ${entry.message}")
+                appendLine("  ${entry.path.format(includeTypes = true)} ${entry.exceptionType}: ${entry.message}")
             }
         }
         snapshot.cleanupFailures.fatal?.let {
-            appendLine("Fatal cleanup error: ${it.path} ${it.exceptionType}: ${it.message}")
+            appendLine("Fatal cleanup error: ${it.path.format(includeTypes = true)} ${it.exceptionType}: ${it.message}")
         }
         fun show(node: NodeSnapshot) {
             append("${node.path} ${node.status} workers=${node.activeWorkers}/${node.workers}")

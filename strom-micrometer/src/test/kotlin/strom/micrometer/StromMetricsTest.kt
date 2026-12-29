@@ -23,12 +23,10 @@ import strom.ChannelStatus
 import strom.DagExecutionException
 import strom.ExecutionRegistry
 import strom.ExecutionSnapshot
-import strom.NodeSnapshot
 import strom.Operation
 import strom.PendingOperation
 import strom.Status
 import strom.SubscriptionOverflowException
-import strom.WorkerSnapshot
 import strom.dag
 import strom.format
 import java.time.Instant
@@ -65,19 +63,23 @@ class StromMetricsTest {
         .tags("dag", "export", "outcome", status).timer().count()
 
     @Test
-    fun `maximum ages in seconds expose a stalled worker despite recent stage progress`() {
+    fun `maximum ages in seconds expose a stalled worker despite recent stage progress`() = runTest {
         val now = Instant.parse("2026-01-01T00:01:00Z")
-        val topology = dag("export") {
-            stage("send", workers = 2) { work {} }
-        }.topology
+        val template = dag("export") {
+            val items = channel<Int>("items")
+            stage("send", workers = 2) { to(items); work {} }
+            stage("save") { from(items); work {} }
+        }.start(this).await()
         fun sample(age: Long): ExecutionSnapshot {
             val start = now.minusSeconds(age)
-            val pending = PendingOperation(Operation.SEND, "export/items", start.plusMillis(500))
-            val stuck = WorkerSnapshot("export/send/worker-1", Status.RUNNING, start, null, null, 0, 0, listOf(pending))
-            val busy = stuck.copy(path = "export/send/worker-2", lastProgressAt = now, pendingOperations = emptyList())
-            val stage = NodeSnapshot("export/send", Status.RUNNING, start, null, 2, 2, 0, 0, emptyList(), now, listOf(stuck, busy))
-            val root = NodeSnapshot("export", Status.RUNNING, start, null, 0, 0, 0, 0, listOf(stage), now)
-            return ExecutionSnapshot(UUID.randomUUID(), topology, root, emptyList(), null, now)
+            val pending = PendingOperation(Operation.SEND, template.channel("items").path, start.plusMillis(500))
+            val send = template.root.child("send")
+            val (first, second) = send.workerSnapshots
+            val stuck = first.copy(status = Status.RUNNING, startedAt = start, finishedAt = null, pendingOperations = listOf(pending))
+            val busy = second.copy(status = Status.RUNNING, startedAt = start, finishedAt = null, lastProgressAt = now)
+            val stage = send.copy(status = Status.RUNNING, activeWorkers = 2, lastProgressAt = now, workerSnapshots = listOf(stuck, busy))
+            val root = template.root.copy(status = Status.RUNNING, children = listOf(stage), lastProgressAt = now)
+            return template.copy(id = UUID.randomUUID(), root = root, capturedAt = now, isFinal = false)
         }
         val live = LiveGauges(meters)
         live.update(listOf(sample(40), sample(3)))
@@ -242,7 +244,7 @@ class StromMetricsTest {
                 }
             }
             val failure = assertFailsWith<DagExecutionException> { pipeline.run(history) }
-            assertEquals(path, history.snapshot(failure.snapshot.id)?.firstFailure?.path)
+            assertEquals(path, history.snapshot(failure.snapshot.id)?.firstFailure?.path?.format())
         }
         metrics.shutdown()
         assertEquals(3L, outcomes("failed"))

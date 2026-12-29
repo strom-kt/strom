@@ -587,8 +587,8 @@ after every producer stage finishes successfully, including its cleanup. Never
 wait inside producer cleanup for a consumer to reach the end of that queue:
 each would be waiting for the other. A consumer can flush a partial batch after
 its loop. If the last consumer returns with buffered
-items or blocked sends, the execution fails with `AbandonedQueueException` as
-the cause. Its `queuePath` identifies the queue. Producers can still finish
+items or blocked sends, the execution fails with `AbandonedChannelException` as
+the cause. Its `path` identifies the channel. Producers can still finish
 cleanup after the last item is consumed, but further sends fail.
 
 A worker failure stops the execution, including nested DAGs. If a timeout escapes
@@ -763,11 +763,9 @@ message (up to 1,024 characters) and time. `first` returns the first entry or
 `null`. `omitted` counts the rest. `snapshot.format()` shows the retained
 entries and how many were omitted.
 
-`CleanupFailure.path` labels each segment so a stage and a channel with the
-same name are easy to tell apart: `dag:export/stage:fetch` and
-`dag:export/channel:fetch`. A worker in a nested DAG might report
-`dag:export/dag:catalog/stage:fetch/worker:1`. Use plain names for snapshot
-lookups, such as `snapshot.channel("fetch")`.
+Execution and cleanup failures both use `Failure`. The snapshot formatter
+includes types on cleanup paths so you can distinguish `dag:export/stage:fetch`
+from `dag:export/channel:fetch`.
 
 Workers and stages finish only after their cleanup callbacks return. If a
 sibling fails during cleanup, a worker or stage can show `CANCELLED` even
@@ -785,17 +783,43 @@ stays primary. Strom retains up to ten cleanup `Error` objects for propagation,
 prioritizing errors from `onCleanup` over deferred channel errors. It skips
 suppression if attaching an error would create a cycle.
 
+## How do I read a path?
+
+Topology, snapshots and failures use `StromPath`. Its immutable `segments`
+run from the root DAG to the owner. Each segment has a `type` (`DAG`, `STAGE`,
+`CHANNEL` or `WORKER`) and a `name`. A worker's name is its one-based number.
+Only the root has a null `parent`.
+
+```kotlin
+import strom.NodeType
+
+snapshot.firstFailure?.path?.let { path ->
+    println(path.format())                     // export/catalog/fetch/worker-2
+    println(path.format(includeTypes = true))  // dag:export/dag:catalog/stage:fetch/worker:2
+    if (path.last.type == NodeType.WORKER) {
+        println(path.parent)                   // export/catalog/fetch
+    }
+}
+```
+
+`toString()` uses the plain format. Compare paths directly: a stage and a
+channel with the same name print alike but have different types. Paths identify
+locations, not executions. Lookups such as `snapshot.channel("catalog/products")`
+and `snapshot.root.child("catalog")` still take names relative to their owner.
+
 ## Which worker failed?
 
 For an ordinary execution failure, catch `DagExecutionException` around `run()`
 or the [scope that owns the execution](#inspect-or-cancel-a-running-execution).
 Its `snapshot` captures the graph after cleanup, its message is `snapshot.format()`,
 and its `cause` preserves the original exception. A timeout in an active worker
-has a `StageExecutionException` as the cause, with the timeout underneath it.
+has a `NodeExecutionException` as the cause, with the timeout underneath it.
+Its `path` names the owning stage or DAG. The snapshot's `firstFailure.path`
+also identifies the worker when the failure occurred in `work`.
 Graph construction and validation errors, ordinary cancellation and JVM `Error`s
 propagate without this wrapper.
 
-Check `cause` for a specific failure such as `AbandonedQueueException`. When a worker calls
+Check `cause` for a specific failure such as `AbandonedChannelException`. When a worker calls
 `inner.run()` and lets its failure propagate, both snapshots report the original
 exception type and message, including timeouts. Each names its own worker:
 the inner snapshot identifies where the failure started, and the outer snapshot
@@ -828,7 +852,7 @@ cancellation leave `firstFailure` null.
 Worker paths such as `export/resolve/fetch/worker-2` are stable across runs.
 Strom prefixes each `CoroutineName` with the execution UUID, so the full name
 is `"${execution.id}/${failure.path}"`. Workers are numbered from 1. If initialization fails,
-`worker` is null and `path` names the DAG or stage that was initializing. An abandoned queue
+`path` ends at the DAG or stage that was initializing. An abandoned queue
 detected after workers return also names the stage. Concurrent failures can race; the first recorded failure is a starting
 point for investigation, not a guarantee of chronological order.
 
@@ -885,7 +909,7 @@ Each batch counts as one message. `capturedAt` is the wall-clock time when
 sampling finished. Use a positive interval and compare counters from the same run.
 
 For a single branch, use the stage's `receivedByChannel` or `emittedByChannel`
-with the full channel path. For example, `fetch.emittedByChannel["catalog/products"]`
+with the channel's `StromPath`. For example, `fetch.emittedByChannel[snapshot.channel("products").path]`
 excludes products sent by `lookup`. Counts include all workers and start at zero
 for every declared port. `received` and `emitted` are the sums of those counts.
 
@@ -1020,7 +1044,7 @@ val reader = applicationScope.launch {
                 println("${snapshot.id} failed at ${it.path}: ${it.message}")
             }
             snapshot.cleanupFailures.fatal?.let {
-                println("${snapshot.id} cleanup failed at ${it.path}: ${it.message}")
+                println("${snapshot.id} cleanup failed at ${it.path.format(includeTypes = true)}: ${it.message}")
             }
         }
     } catch (failure: SubscriptionOverflowException) {

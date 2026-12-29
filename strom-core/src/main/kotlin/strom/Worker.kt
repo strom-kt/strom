@@ -8,7 +8,7 @@ import kotlin.coroutines.CoroutineContext
 
 public enum class Operation { SEND, RECEIVE }
 
-public data class PendingOperation(val operation: Operation, val channelPath: String, val since: Instant)
+public data class PendingOperation(val operation: Operation, val channelPath: StromPath, val since: Instant)
 
 /** Disjoint elapsed times in work, excluding cleanup. Pending operations include scheduling time. */
 public data class WorkerTiming(
@@ -19,7 +19,7 @@ public data class WorkerTiming(
 )
 
 public data class WorkerSnapshot(
-    val path: String,
+    val path: StromPath,
     val status: Status,
     val startedAt: Instant?,
     val finishedAt: Instant?,
@@ -33,14 +33,12 @@ public data class WorkerSnapshot(
 // Children inherit the same worker and can operate on several ports concurrently.
 internal class Worker(
     val stage: Node,
-    val number: Int,
+    val path: StromPath,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<Worker>
 
-    class Pending(val operation: Operation, val channel: String, val startedNanos: Long)
+    class Pending(val operation: Operation, val channel: StromPath, val startedNanos: Long)
 
-    val path = "${stage.path}/worker-$number"
-    val cleanupPath = "${stage.cleanupPath}/worker:$number"
     @Volatile private var working = false
 
     fun canUsePortsOf(node: NodePlan): Boolean = stage.plan === node && working
@@ -81,16 +79,16 @@ internal class Worker(
         }
         val scope = WorkerScope(parent)
         try {
-            report.runScope(stage, this) { work.block(scope) }
+            report.runScope(path) { work.block(scope) }
         } finally {
             synchronized(this) {
                 account()
                 working = false
             }
-            scope.cleanup(cleanupPath, report)
+            scope.cleanup(path, report)
             val outcome = when {
                 currentCoroutineContext().isActive -> Status.COMPLETED
-                report.failed(cleanupPath) -> Status.FAILED
+                report.failed(path) -> Status.FAILED
                 else -> Status.CANCELLED
             }
             synchronized(this) {
@@ -104,7 +102,7 @@ internal class Worker(
         if (status == Status.PENDING) status = Status.CANCELLED
     }
 
-    @Synchronized fun begin(operation: Operation, channel: String): Pending {
+    @Synchronized fun begin(operation: Operation, channel: StromPath): Pending {
         account()
         if (operation == Operation.SEND) sends++
         return Pending(operation, channel, since).also { pending.add(it) }

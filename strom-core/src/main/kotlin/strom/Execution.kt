@@ -85,7 +85,7 @@ public data class ExecutionSnapshot(
     val isFinal: Boolean = false,
 ) {
     /** Looks up a channel by [path] relative to the DAG root, for example `resolve/misses`. */
-    public fun channel(path: String): ChannelSnapshot = channels.firstOrNull { it.path == "${root.path}/$path" }
+    public fun channel(path: String): ChannelSnapshot = channels.firstOrNull { it.path.format() == "${root.path}/$path" }
         ?: throw NoSuchElementException("No channel at ${root.path}/$path")
 }
 
@@ -95,10 +95,10 @@ public data class CleanupStats(val callbacks: Long = 0, val undelivered: Long = 
 /** [count] includes all ordinary exceptions. [entries] holds the first ten, in recording order. */
 public data class CleanupFailures(
     val count: Long = 0,
-    val entries: List<CleanupFailure> = emptyList(),
-    val fatal: CleanupFailure? = null,
+    val entries: List<Failure> = emptyList(),
+    val fatal: Failure? = null,
 ) {
-    public val first: CleanupFailure? get() = entries.firstOrNull()
+    public val first: Failure? get() = entries.firstOrNull()
     public val omitted: Long get() = count - entries.size
 }
 
@@ -108,24 +108,13 @@ private const val MESSAGE_LIMIT = 1024
 // A custom message getter can itself throw. Diagnostics must not interrupt cleanup.
 private fun Throwable.safeMessage(): String? = runCatching { message }.getOrNull()?.take(MESSAGE_LIMIT)
 
-/** [path] identifies the resource owner, for example `dag:export/stage:fetch/worker:1`. */
-public data class CleanupFailure(
-    val path: String,
+/** [path] identifies the failing operation's owner, including the worker when applicable. */
+public data class Failure(
+    val path: StromPath,
     val exceptionType: String,
     val message: String?,
     val occurredAt: Instant,
 )
-
-public data class Failure(
-    /** Full path of the failing stage, or of the DAG if its resource initialization failed. */
-    val stagePath: String,
-    val worker: Int?,
-    val exceptionType: String,
-    val message: String?,
-    val occurredAt: Instant,
-) {
-    public val path: String get() = if (worker == null) stagePath else "$stagePath/worker-$worker"
-}
 
 internal class ExecutionReport {
     val id: UUID = UUID.randomUUID()
@@ -135,7 +124,7 @@ internal class ExecutionReport {
     val undelivered = AtomicLong()
     val cleanupNanos = AtomicLong()
     private val failures = mutableListOf<Throwable>()
-    private val failedPaths = mutableSetOf<String>()
+    private val failedPaths = mutableSetOf<StromPath>()
     private val deferredErrors = mutableListOf<Error>()
     private var fatalCount = 0
     private lateinit var execution: Job
@@ -148,7 +137,7 @@ internal class ExecutionReport {
     // A normal completion handler runs after children finish. Signal the rest of the graph
     // when this scope starts failing, before a child can wait for a sibling during cleanup.
     @OptIn(InternalCoroutinesApi::class)
-    suspend fun runScope(node: Node, worker: Worker?, block: suspend CoroutineScope.() -> Unit) {
+    suspend fun runScope(path: StromPath, block: suspend CoroutineScope.() -> Unit) {
         val parent = currentCoroutineContext().job
         var reported: CancellationException? = null
         try {
@@ -156,7 +145,7 @@ internal class ExecutionReport {
                 coroutineContext.job.invokeOnCompletion(onCancelling = true) { cause ->
                     // A local timeout escapes as cancellation while the enclosing job is still active.
                     if (cause != null && (cause !is CancellationException || parent.isActive)) {
-                        reported = record(node, worker, cause)
+                        reported = record(path, cause)
                     }
                 }
                 block()
@@ -172,12 +161,12 @@ internal class ExecutionReport {
                 throw cancellation
             }
             if (cause is CancellationException && !parent.isActive) throw cause
-            throw record(node, worker, cause)
+            throw record(path, cause)
         }
     }
 
-    fun recordCleanup(path: String, cause: Throwable, deferFatal: Boolean = false) {
-        fun summary() = CleanupFailure(path, cause.javaClass.name, cause.safeMessage(), Instant.now())
+    fun recordCleanup(path: StromPath, cause: Throwable, deferFatal: Boolean = false) {
+        fun summary() = Failure(path, cause.javaClass.name, cause.safeMessage(), Instant.now())
         if (cause is Error) {
             val fatal = if (cleanupFailures.get().fatal == null) summary() else null
             synchronized(this) {
@@ -204,26 +193,27 @@ internal class ExecutionReport {
         }
     }
 
-    fun record(node: Node, worker: Worker?, cause: Throwable): CancellationException {
-        val path = node.path
+    fun record(path: StromPath, cause: Throwable): CancellationException {
         var failure = cause
-        while (failure is DagExecutionException || failure is StageExecutionException) {
+        while (failure is DagExecutionException || failure is NodeExecutionException) {
             failure = failure.cause ?: break
         }
-        val propagated = if (cause is CancellationException) StageExecutionException(path, cause) else cause
-        val details = Failure(path, worker?.number, failure.javaClass.name, failure.safeMessage(), Instant.now())
+        val propagated = if (cause is CancellationException) {
+            NodeExecutionException(if (path.last.type == NodeType.WORKER) checkNotNull(path.parent) else path, cause)
+        } else cause
+        val details = Failure(path, failure.javaClass.name, failure.safeMessage(), Instant.now())
         synchronized(this) {
             failures.add(propagated)
-            failedPaths.add(worker?.cleanupPath ?: node.cleanupPath)
+            failedPaths.add(path)
             firstFailure.compareAndSet(null, details)
         }
         execution.cancel()
         // Propagate cancellation up the tree. Rethrow the recorded failures once, after cleanup.
-        return CancellationException("Stage $path failed", propagated)
+        return CancellationException("Node $path failed", propagated)
     }
 
     @Synchronized
-    fun failed(path: String): Boolean = failedPaths.any { it == path || it.startsWith("$path/") }
+    fun failed(path: StromPath): Boolean = failedPaths.any { it.startsWith(path) }
 
     // Record the initiator before signalling cancellation. Children can finish in any order.
     fun outcome(boundary: Throwable?): Throwable? {
@@ -256,14 +246,14 @@ private fun Throwable.containsFailure(target: Throwable): Boolean {
 public enum class Status { PENDING, RUNNING, COMPLETED, FAILED, CANCELLED }
 public enum class ChannelStatus { OPEN, DRAINING, CLOSED, CANCELLED }
 
-public class StageExecutionException(public val stagePath: String, cause: CancellationException) :
-    IllegalStateException("Stage $stagePath threw a cancellation exception while active", cause)
+public class NodeExecutionException(public val path: StromPath, cause: CancellationException) :
+    IllegalStateException("Node $path threw a cancellation exception while active", cause)
 
 /** Work reported across one stage's workers. [total] is null until set and may be less than [current]. */
 public data class Progress(val current: Long, val total: Long?)
 
 public data class NodeSnapshot(
-    val path: String,
+    val path: StromPath,
     val status: Status,
     val startedAt: Instant?,
     val finishedAt: Instant?,
@@ -276,14 +266,14 @@ public data class NodeSnapshot(
     val lastProgressAt: Instant?,
     val workerSnapshots: List<WorkerSnapshot> = emptyList(),
     /** Messages taken by this stage across all workers, keyed by full input channel path. */
-    val receivedByChannel: Map<String, Long> = emptyMap(),
+    val receivedByChannel: Map<StromPath, Long> = emptyMap(),
     /** Successful sends by this stage across all workers, keyed by full output channel path. */
-    val emittedByChannel: Map<String, Long> = emptyMap(),
+    val emittedByChannel: Map<StromPath, Long> = emptyMap(),
     /** Last reported values across all workers, or null for DAGs and stages that never reported. */
     val progress: Progress? = null,
 ) {
     /** Looks up one immediate child by [name]. Chain calls for nested stages: `child("resolve").child("fetch")`. */
-    public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path == "$path/$name" }
+    public fun child(name: String): NodeSnapshot = children.firstOrNull { it.path.last.name == name }
         ?: throw NoSuchElementException("No stage or DAG at $path/$name")
 }
 
@@ -291,10 +281,10 @@ public data class NodeSnapshot(
 public data class BufferTiming(val emptyNanos: Long, val partialNanos: Long, val fullNanos: Long)
 
 public data class ChannelSnapshot(
-    val path: String,
+    val path: StromPath,
     val capacity: Int,
-    val producers: List<String>,
-    val consumers: List<String>,
+    val producers: List<StromPath>,
+    val consumers: List<StromPath>,
     val sent: Long,
     val received: Long,
     val pendingSends: Int,
@@ -321,13 +311,14 @@ internal class NodePlan(
     val name: String,
     val dispatcher: CoroutineDispatcher?,
     val workers: Int = 0,
-    val path: String = name,
-    val cleanupPath: String = "dag:$name",
+    parent: StromPath? = null,
 ) {
     init {
         require(name.isNotBlank() && '/' !in name) { "Invalid node name: $name" }
     }
 
+    val path = StromPath(parent, PathSegment(if (workers == 0) NodeType.DAG else NodeType.STAGE, name))
+    val workerPaths = List(workers) { StromPath(path, PathSegment(NodeType.WORKER, (it + 1).toString())) }
     val children = mutableListOf<NodePlan>()
     val resources = mutableListOf<Resource<*>>()
     val localChannels = mutableListOf<Connection<*>>()
@@ -343,26 +334,24 @@ internal class NodePlan(
 
     fun <T> resource(create: suspend CleanupScope.() -> T): Resource<T> {
         checkWiring()
-        return Resource(cleanupPath, create).also { resources.add(it) }
+        return Resource(path, create).also { resources.add(it) }
     }
 
     fun add(name: String, workers: Int, dispatcher: CoroutineDispatcher?): NodePlan {
         require(children.none { it.name == name }) { "Duplicate node: $path/$name" }
-        val kind = if (workers == 0) "dag" else "stage"
-        return NodePlan(name, dispatcher, workers, "$path/$name", "$cleanupPath/$kind:$name").also { children.add(it) }
+        return NodePlan(name, dispatcher, workers, path).also { children.add(it) }
     }
 }
 
 internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
     val path = plan.path
-    val cleanupPath = plan.cleanupPath
     private val children = plan.children.map { Node(it, queues) }
     private val localChannels = plan.localChannels.map { queues[it.index] }
     val received = AtomicLongArray(plan.inputs.size)
     val emitted = AtomicLongArray(plan.outputs.size)
     val lastProgressAt = AtomicReference<Instant?>()
     private val stageProgress = if (plan.operation != null) StageProgress() else null
-    private val invocations = List(plan.workers) { Worker(this, it + 1) }
+    private val invocations = plan.workerPaths.map { Worker(this, it) }
     @Volatile private var status = Status.PENDING
     @Volatile private var startedAt: Instant? = null
     @Volatile private var finishedAt: Instant? = null
@@ -393,9 +382,9 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
             plan.outputs.forEach { queue(it).producerFinished() }
             status = Status.COMPLETED
         } catch (failure: Throwable) {
-            status = if (failure is CancellationException && !report.failed(cleanupPath)) Status.CANCELLED else Status.FAILED
+            status = if (failure is CancellationException && !report.failed(path)) Status.CANCELLED else Status.FAILED
             // Queue validation can fail after all workers have returned.
-            if (failure !is CancellationException && plan.operation != null) throw report.record(this, null, failure)
+            if (failure !is CancellationException && plan.operation != null) throw report.record(path, failure)
             throw failure
         } finally {
             finishedAt = Instant.now()
@@ -407,7 +396,7 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
             coroutineScope {
                 try {
                     if (plan.resources.isNotEmpty()) {
-                        report.runScope(this@Node, null) { dag.initializeResources(plan.resources) }
+                        report.runScope(path) { dag.initializeResources(plan.resources) }
                     }
                     localChannels.forEach { it.startCleanup(this, dag) }
                     coroutineScope {
@@ -424,13 +413,13 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
                 }
             }
         } finally {
-            dag.cleanup(cleanupPath, report)
+            dag.cleanup(path, report)
         }
     }
 
     private suspend fun executeStage(stage: Stage, scope: StageScope, report: ExecutionReport) {
         try {
-            report.runScope(this, null) {
+            report.runScope(path) {
                 scope.initializeResources(plan.resources)
                 val work = scope.initialize(stage)
                 invocations.map { worker ->
@@ -440,7 +429,7 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
                 }.awaitAll()
             }
         } finally {
-            scope.cleanup(cleanupPath, report)
+            scope.cleanup(path, report)
         }
     }
 
@@ -457,7 +446,7 @@ internal class Node(val plan: NodePlan, private val queues: List<Queue<*>>) {
         children.forEach { it.cancelPending() }
     }
 
-    private fun counts(ports: Set<Connection<*>>, counters: AtomicLongArray): Map<String, Long> = buildMap(ports.size) {
+    private fun counts(ports: Set<Connection<*>>, counters: AtomicLongArray): Map<StromPath, Long> = buildMap(ports.size) {
         ports.forEachIndexed { index, channel -> put(channel.path, counters.get(index)) }
     }
 

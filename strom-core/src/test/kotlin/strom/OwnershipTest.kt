@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -97,10 +98,17 @@ class OwnershipTest {
         run.cancel()
         assertFailsWith<CancellationException> { run.await() }
         val snapshot = run.snapshot()
-        assertEquals("export/catalog/fetch", snapshot.channel("catalog/fetch").path)
-        assertEquals("export/catalog/fetch", snapshot.root.child("catalog").child("fetch").path)
+        val channelPath = snapshot.channel("catalog/fetch").path
+        val stagePath = snapshot.root.child("catalog").child("fetch").path
+        assertEquals("export/catalog/fetch", channelPath.format())
+        assertEquals("export/catalog/fetch", stagePath.format())
+        assertNotEquals(channelPath, stagePath)
+        assertEquals(PathSegment(NodeType.CHANNEL, "fetch"), channelPath.last)
+        assertEquals(PathSegment(NodeType.STAGE, "fetch"), stagePath.last)
+        assertEquals(channelPath.parent, stagePath.parent)
         val paths = listOf("dag:export/dag:catalog/stage:fetch", "dag:export/dag:catalog/channel:fetch")
-        assertEquals(paths, snapshot.cleanupFailures.entries.map { it.path })
+        assertEquals(listOf(stagePath, channelPath), snapshot.cleanupFailures.entries.map { it.path })
+        assertEquals(paths, snapshot.cleanupFailures.entries.map { it.path.format(includeTypes = true) })
         assertEquals(1L, snapshot.cleanup.callbacks)
         assertEquals(1L, snapshot.cleanup.undelivered)
         assertTrue(snapshot.cleanup.totalNanos > 0)
@@ -132,12 +140,12 @@ class OwnershipTest {
         }
         assertTrue(failure.cause is BrokenMessage)
         val first = assertNotNull(failure.snapshot.firstFailure)
-        assertEquals("export/consume/worker-1", first.path)
+        assertEquals("export/consume/worker-1", first.path.format())
         assertNull(first.message)
         assertEquals(listOf(1, 2, 3), released.sorted())
         val cleanup = failure.snapshot.cleanupFailures
         assertEquals(4L, cleanup.count)
-        assertEquals(3, cleanup.entries.count { it.path == "dag:export/channel:items" })
+        assertEquals(3, cleanup.entries.count { it.path == failure.snapshot.channel("items").path })
         assertTrue(cleanup.entries.all { it.message == null && it.exceptionType == BrokenMessage::class.java.name })
     }
 
@@ -167,7 +175,7 @@ class OwnershipTest {
         val cleanup = execution.snapshot().cleanupFailures
         assertEquals(2L, cleanup.count)
         assertEquals(listOf("release 1", "release 3"), cleanup.entries.map { it.message })
-        assertTrue(cleanup.entries.all { it.path == "dag:export/channel:batches" })
+        assertTrue(cleanup.entries.all { it.path == execution.snapshot().channel("batches").path })
     }
 
     @Test
@@ -238,7 +246,7 @@ class OwnershipTest {
         assertEquals((1..6).toList(), released.sorted())
         val cleanup = run.snapshot().cleanupFailures
         assertEquals(3L, cleanup.count)
-        assertTrue(cleanup.entries.all { it.path == "dag:export/dag:nested/channel:items" })
+        assertTrue(cleanup.entries.all { it.path == run.snapshot().channel("nested/items").path })
     }
 
     @Test
@@ -307,7 +315,7 @@ class OwnershipTest {
             assertEquals(Status.FAILED, execution.snapshot().root.status)
             assertEquals(0L, execution.snapshot().cleanupFailures.count)
             val fatal = assertNotNull(execution.snapshot().cleanupFailures.fatal)
-            assertEquals("dag:export/channel:items", fatal.path)
+            assertEquals("dag:export/channel:items", fatal.path.format(includeTypes = true))
             assertEquals(InternalError::class.java.name, fatal.exceptionType)
             assertEquals(failure.message, fatal.message)
         }
@@ -400,9 +408,9 @@ class OwnershipTest {
         assertNull(snapshot.firstFailure)
         assertEquals(Status.CANCELLED, snapshot.root.status)
         assertEquals(4L, snapshot.cleanupFailures.count)
-        assertEquals(List(4) { "dag:export/channel:a" }, snapshot.cleanupFailures.entries.map { it.path })
+        assertEquals(List(4) { "dag:export/channel:a" }, snapshot.cleanupFailures.entries.map { it.path.format(includeTypes = true) })
         val first = assertNotNull(snapshot.cleanupFailures.first)
-        assertEquals("dag:export/channel:a", first.path)
+        assertEquals("dag:export/channel:a", first.path.format(includeTypes = true))
         assertEquals(IOException::class.java.name, first.exceptionType)
         assertEquals("release failed", first.message)
     }
@@ -427,7 +435,7 @@ class OwnershipTest {
         assertEquals(Status.COMPLETED, snapshot.root.status)
         assertNull(snapshot.firstFailure)
         assertEquals(1L, snapshot.cleanupFailures.count)
-        assertEquals("dag:export/dag:nested/channel:items", snapshot.cleanupFailures.first?.path)
+        assertEquals("dag:export/dag:nested/channel:items", snapshot.cleanupFailures.first?.path?.format(includeTypes = true))
     }
 
     @Test
@@ -480,7 +488,7 @@ class OwnershipTest {
             }
         }
         val failure = assertFailsWith<DagExecutionException> { pipeline.run() }
-        assertTrue(failure.cause is AbandonedQueueException)
+        assertTrue(failure.cause is AbandonedChannelException)
         assertEquals(listOf(1, 2, 3), released.sorted())
     }
 
@@ -507,9 +515,9 @@ class OwnershipTest {
         supervisorScope {
             val execution = pipeline.start(this)
             val failure = assertFailsWith<DagExecutionException> { execution.await() }
-            assertTrue(failure.cause is AbandonedQueueException)
+            assertTrue(failure.cause is AbandonedChannelException)
             val snapshot = failure.snapshot
-            assertEquals(AbandonedQueueException::class.java.name, snapshot.firstFailure?.exceptionType)
+            assertEquals(AbandonedChannelException::class.java.name, snapshot.firstFailure?.exceptionType)
             assertEquals(1L, snapshot.cleanupFailures.count)
             assertEquals("release failed", snapshot.cleanupFailures.first?.message)
         }

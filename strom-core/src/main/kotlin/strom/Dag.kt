@@ -164,14 +164,13 @@ public class DagBuilder internal constructor(
         }
         require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
         require(cleanupWorkers > 0) { "Channel $name needs at least one cleanup worker" }
-        val path = parent.path + "/" + name
+        val path = StromPath(parent.path, PathSegment(NodeType.CHANNEL, name))
         require(cleanupWorkers == 1 || onUndelivered != null) {
             "Channel $path requires an onUndelivered callback for cleanupWorkers > 1"
         }
         val channels = state.channels
         require(channels.none { it.path == path }) { "Duplicate channel: $path" }
-        val cleanupPath = "${parent.cleanupPath}/channel:$name"
-        Connection(path, cleanupPath, capacity, cleanupWorkers, onUndelivered, channels.size).also {
+        Connection(path, capacity, cleanupWorkers, onUndelivered, channels.size).also {
             channels.add(it)
             parent.localChannels.add(it)
         }
@@ -240,8 +239,7 @@ public class StageBuilder internal constructor(
     private fun checkPort(channel: Connection<*>) {
         node.checkWiring()
         require(channel in channels) { "Foreign channel: ${channel.path}" }
-        val owner = channel.path.substringBeforeLast('/')
-        require(node.path.startsWith("$owner/")) {
+        require(node.path.startsWith(checkNotNull(channel.path.parent))) {
             "Stage ${node.path} cannot access channel ${channel.path}. Declare it in a common ancestor DAG."
         }
     }

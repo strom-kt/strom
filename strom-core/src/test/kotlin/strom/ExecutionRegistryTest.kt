@@ -285,7 +285,7 @@ class ExecutionRegistryTest {
         snapshots.close()
         val final = snapshots.drain().single()
         val worker = final.root.child("inner").child("source").workerSnapshots.single()
-        assertEquals("outer/inner/source/worker-1", worker.path)
+        assertEquals("outer/inner/source/worker-1", worker.path.format())
         assertEquals(worker.path, final.firstFailure?.path)
         assertEquals(Status.FAILED, worker.status)
         assertEquals(1L, final.cleanupFailures.count)

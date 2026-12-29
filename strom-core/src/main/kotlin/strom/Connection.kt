@@ -25,12 +25,11 @@ public fun interface Output<in T> {
     public suspend fun send(value: T)
 }
 
-public class AbandonedQueueException(public val queuePath: String, message: String) : IllegalStateException(message)
+public class AbandonedChannelException(public val path: StromPath, message: String) : IllegalStateException(message)
 
 /** A channel declaration. Each execution gets its own bounded queue. */
 public class Connection<T> internal constructor(
-    public val path: String,
-    internal val cleanupPath: String,
+    public val path: StromPath,
     public val capacity: Int,
     internal val cleanupWorkers: Int,
     internal val onUndelivered: (suspend CleanupContext.(T) -> Unit)?,
@@ -157,7 +156,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         buffer?.start()
         val queue = discarded ?: return
         val release = checkNotNull(connection.onUndelivered)
-        val cleanup = CleanupContext(connection.cleanupPath, report, dag, deferFatal = true)
+        val cleanup = CleanupContext(path, report, dag, deferFatal = true)
         repeat(connection.cleanupWorkers) {
             // Enter the protected drain before a producer can send, even if cancellation races startup.
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -196,7 +195,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         }
         if (finishedConsumers.get() == connection.consumers.size) {
             discard(value)
-            throw AbandonedQueueException(path, "Send to $path after all consumers returned")
+            throw AbandonedChannelException(path, "Send to $path after all consumers returned")
         }
         val pending = worker.begin(Operation.SEND, path)
         pendingSends.incrementAndGet()
@@ -257,7 +256,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
 
     internal fun consumerFinished() {
         if (finishedConsumers.incrementAndGet() == connection.consumers.size && outstanding.get() != 0L) {
-            throw AbandonedQueueException(path, "All consumers of $path returned with unread items")
+            throw AbandonedChannelException(path, "All consumers of $path returned with unread items")
         }
     }
 
@@ -278,7 +277,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
             reservations.forEach { discard(it.next()) }
             reservations.clear()
         } catch (failure: Exception) {
-            report.recordCleanup(connection.cleanupPath, failure)
+            report.recordCleanup(path, failure)
         }
     }
 
