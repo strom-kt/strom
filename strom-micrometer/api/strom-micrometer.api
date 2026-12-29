@@ -1,0 +1,10 @@
+public final class strom/micrometer/StromMetrics : java/lang/AutoCloseable {
+	public fun <init> (Lstrom/ExecutionRegistry;Lio/micrometer/core/instrument/MeterRegistry;Lkotlinx/coroutines/CoroutineScope;I)V
+	public synthetic fun <init> (Lstrom/ExecutionRegistry;Lio/micrometer/core/instrument/MeterRegistry;Lkotlinx/coroutines/CoroutineScope;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun collect ()V
+	public final fun collectEvery-VtjQ1oo (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun shutdown-VtjQ1oo (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun shutdown-VtjQ1oo$default (Lstrom/micrometer/StromMetrics;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+

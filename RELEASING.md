@@ -21,6 +21,17 @@ Publishing requires a separate confirmation there.
 | `SIGNING_KEY` | ASCII-armored private signing key, including header and footer |
 | `SIGNING_PASSWORD` | Signing key passphrase |
 
+## Reviewing public API changes
+
+`./gradlew build` checks each published module against its `api/*.api` baseline.
+Run `./gradlew checkKotlinAbi` to check just the binary interfaces. The check flags
+additions as well as potential breaks. Review the diff before accepting a change:
+removing a method or changing its signature can break already compiled callers.
+
+For an intentional change, run `./gradlew updateKotlinAbi`, review `git diff -- '*/api/*.api'`
+and commit the updated baselines with the code. Updating the files records the new
+interface; it does not make a breaking change compatible.
+
 ## Release checklist
 
 1. Run `./gradlew build publishAllPublicationsToPreviewRepository` on JDK 17.

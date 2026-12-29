@@ -1,6 +1,8 @@
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import org.gradle.jvm.tasks.Jar
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.dsl.abi.AbiValidationExtension
+import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 
 plugins {
     kotlin("jvm") version "2.3.21" apply false
@@ -36,6 +38,10 @@ subprojects {
     }
 
     plugins.withId("com.vanniktech.maven.publish") {
+        @OptIn(ExperimentalAbiValidation::class)
+        extensions.configure<KotlinJvmProjectExtension> {
+            extensions.configure<AbiValidationExtension> { enabled.set(true) }
+        }
         group = "io.github.strom-kt"
         version = providers.gradleProperty("releaseVersion").getOrElse("0.6.0-SNAPSHOT")
         extensions.configure<MavenPublishBaseExtension> {

@@ -1,0 +1,362 @@
+public final class strom/AbandonedChannelException : java/lang/IllegalStateException {
+	public fun <init> (Lstrom/StromPath;Ljava/lang/String;)V
+	public final fun getPath ()Lstrom/StromPath;
+}
+
+public final class strom/Batch : strom/Stage {
+	public synthetic fun <init> (Lstrom/Input;Lstrom/Output;IJLkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Lstrom/Input;Lstrom/Output;IJLkotlin/jvm/functions/Function2;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lstrom/Input;Lstrom/Output;ILkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Lstrom/Input;Lstrom/Output;ILkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun initialize (Lstrom/StageScope;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class strom/BufferTiming {
+	public final fun getEmptyNanos ()J
+	public final fun getFullNanos ()J
+	public final fun getPartialNanos ()J
+}
+
+public final class strom/ChannelSnapshot {
+	public final fun getBufferTiming ()Lstrom/BufferTiming;
+	public final fun getCapacity ()I
+	public final fun getConsumers ()Ljava/util/List;
+	public final fun getEstimatedDepth ()J
+	public final fun getLastReceivedAt ()Ljava/time/Instant;
+	public final fun getLastSentAt ()Ljava/time/Instant;
+	public final fun getOutstanding ()J
+	public final fun getPath ()Lstrom/StromPath;
+	public final fun getPendingCleanup ()J
+	public final fun getPendingReceives ()I
+	public final fun getPendingSends ()I
+	public final fun getProducers ()Ljava/util/List;
+	public final fun getReceived ()J
+	public final fun getSent ()J
+	public final fun getStatus ()Lstrom/ChannelStatus;
+}
+
+public final class strom/ChannelStatus : java/lang/Enum {
+	public static final field CANCELLED Lstrom/ChannelStatus;
+	public static final field CLOSED Lstrom/ChannelStatus;
+	public static final field DRAINING Lstrom/ChannelStatus;
+	public static final field OPEN Lstrom/ChannelStatus;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lstrom/ChannelStatus;
+	public static fun values ()[Lstrom/ChannelStatus;
+}
+
+public final class strom/ChannelTopology {
+	public final fun getCapacity ()I
+	public final fun getConsumers ()Ljava/util/List;
+	public final fun getPath ()Lstrom/StromPath;
+	public final fun getProducers ()Ljava/util/List;
+}
+
+public final class strom/CleanupContext {
+	public final fun attempt (Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getValue (Lstrom/Resource;)Ljava/lang/Object;
+}
+
+public final class strom/CleanupFailures {
+	public fun <init> ()V
+	public final fun getCount ()J
+	public final fun getEntries ()Ljava/util/List;
+	public final fun getFatal ()Lstrom/Failure;
+	public final fun getFirst ()Lstrom/Failure;
+	public final fun getOmitted ()J
+}
+
+public abstract class strom/CleanupScope {
+	public synthetic fun <init> (Lstrom/CleanupScope;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getValue (Lstrom/Resource;)Ljava/lang/Object;
+	public final fun onCleanup (Lkotlin/jvm/functions/Function2;)V
+}
+
+public final class strom/CleanupStats {
+	public final fun getCallbacks ()J
+	public final fun getTotalNanos ()J
+	public final fun getUndelivered ()J
+}
+
+public final class strom/CompletionSubscription : java/lang/AutoCloseable {
+	public fun close ()V
+	public final fun getName ()Ljava/lang/String;
+	public final fun iterator ()Lkotlinx/coroutines/channels/ChannelIterator;
+	public final fun shutdown-8Mi8wO0 (Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun shutdown-8Mi8wO0$default (Lstrom/CompletionSubscription;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class strom/Connection {
+	public final fun getCapacity ()I
+	public final fun getPath ()Lstrom/StromPath;
+}
+
+public final class strom/ConsumerShutdownTimeoutException : java/lang/IllegalStateException {
+	public synthetic fun <init> (Ljava/lang/String;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getConsumer ()Ljava/lang/String;
+	public final fun getDiscarded ()I
+	public final fun getTimeout-UwyO8pc ()J
+}
+
+public final class strom/Dag {
+	public final fun format ()Ljava/lang/String;
+	public final fun getId ()Ljava/util/UUID;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getTopology ()Lstrom/DagTopology;
+	public final fun run (Lstrom/ExecutionRegistry;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun run$default (Lstrom/Dag;Lstrom/ExecutionRegistry;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun start (Lkotlinx/coroutines/CoroutineScope;Lstrom/ExecutionRegistry;)Lstrom/DagExecution;
+	public static synthetic fun start$default (Lstrom/Dag;Lkotlinx/coroutines/CoroutineScope;Lstrom/ExecutionRegistry;ILjava/lang/Object;)Lstrom/DagExecution;
+	public final fun toMermaid ()Ljava/lang/String;
+}
+
+public final class strom/DagBuilder {
+	public final fun channel (Ljava/lang/String;IILkotlin/jvm/functions/Function3;)Lstrom/Connection;
+	public static synthetic fun channel$default (Lstrom/DagBuilder;Ljava/lang/String;IILkotlin/jvm/functions/Function3;ILjava/lang/Object;)Lstrom/Connection;
+	public final fun dag (Ljava/lang/String;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun dag$default (Lstrom/DagBuilder;Ljava/lang/String;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public final fun resource (Lkotlin/jvm/functions/Function2;)Lstrom/Resource;
+	public final fun stage (Ljava/lang/String;ILkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun stage$default (Lstrom/DagBuilder;Ljava/lang/String;ILkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+}
+
+public final class strom/DagExecution {
+	public final fun await (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun cancel ()V
+	public final fun getId ()Ljava/util/UUID;
+	public final fun getTopology ()Lstrom/DagTopology;
+	public final fun snapshot ()Lstrom/ExecutionSnapshot;
+}
+
+public final class strom/DagExecutionException : java/lang/RuntimeException {
+	public final fun getSnapshot ()Lstrom/ExecutionSnapshot;
+}
+
+public final class strom/DagKt {
+	public static final fun dag (Ljava/lang/String;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function1;)Lstrom/Dag;
+	public static synthetic fun dag$default (Ljava/lang/String;Lkotlinx/coroutines/CoroutineDispatcher;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lstrom/Dag;
+}
+
+public final class strom/DagTopology {
+	public final fun getChannels ()Ljava/util/List;
+	public final fun getId ()Ljava/util/UUID;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getRoot ()Lstrom/NodeTopology;
+	public final fun toMermaid ()Ljava/lang/String;
+}
+
+public final class strom/ExecutionRegistry {
+	public synthetic fun <init> (JIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun finishedSnapshots ()Ljava/util/List;
+	public final fun runningSnapshots ()Ljava/util/List;
+	public final fun snapshot (Ljava/util/UUID;)Lstrom/ExecutionSnapshot;
+	public final fun subscribe (Ljava/lang/String;I)Lstrom/CompletionSubscription;
+	public static synthetic fun subscribe$default (Lstrom/ExecutionRegistry;Ljava/lang/String;IILjava/lang/Object;)Lstrom/CompletionSubscription;
+	public final fun summaries ()Ljava/util/List;
+	public final fun summary (Ljava/util/UUID;)Lstrom/ExecutionSummary;
+}
+
+public final class strom/ExecutionSnapshot {
+	public final fun channel (Ljava/lang/String;)Lstrom/ChannelSnapshot;
+	public final fun getCapturedAt ()Ljava/time/Instant;
+	public final fun getChannels ()Ljava/util/List;
+	public final fun getCleanup ()Lstrom/CleanupStats;
+	public final fun getCleanupFailures ()Lstrom/CleanupFailures;
+	public final fun getFirstFailure ()Lstrom/Failure;
+	public final fun getId ()Ljava/util/UUID;
+	public final fun getRoot ()Lstrom/NodeSnapshot;
+	public final fun getTopology ()Lstrom/DagTopology;
+	public final fun isFinal ()Z
+}
+
+public final class strom/ExecutionSummary {
+	public final fun getCapturedAt ()Ljava/time/Instant;
+	public final fun getCleanupFailures ()Lstrom/CleanupFailures;
+	public final fun getFinishedAt ()Ljava/time/Instant;
+	public final fun getId ()Ljava/util/UUID;
+	public final fun getStartedAt ()Ljava/time/Instant;
+	public final fun getStatus ()Lstrom/Status;
+	public final fun getTopology ()Lstrom/DagTopology;
+	public final fun isFinal ()Z
+}
+
+public final class strom/Failure {
+	public final fun getExceptionType ()Ljava/lang/String;
+	public final fun getMessage ()Ljava/lang/String;
+	public final fun getOccurredAt ()Ljava/time/Instant;
+	public final fun getPath ()Lstrom/StromPath;
+}
+
+public abstract interface class strom/Input {
+	public abstract fun iterator ()Lkotlinx/coroutines/channels/ChannelIterator;
+}
+
+public final class strom/NodeExecutionException : java/lang/IllegalStateException {
+	public fun <init> (Lstrom/StromPath;Ljava/util/concurrent/CancellationException;)V
+	public final fun getPath ()Lstrom/StromPath;
+}
+
+public final class strom/NodeSnapshot {
+	public final fun child (Ljava/lang/String;)Lstrom/NodeSnapshot;
+	public final fun getActiveWorkers ()I
+	public final fun getChildren ()Ljava/util/List;
+	public final fun getEmitted ()J
+	public final fun getEmittedByChannel ()Ljava/util/Map;
+	public final fun getFinishedAt ()Ljava/time/Instant;
+	public final fun getLastProgressAt ()Ljava/time/Instant;
+	public final fun getPath ()Lstrom/StromPath;
+	public final fun getProgress ()Lstrom/Progress;
+	public final fun getReceived ()J
+	public final fun getReceivedByChannel ()Ljava/util/Map;
+	public final fun getStartedAt ()Ljava/time/Instant;
+	public final fun getStatus ()Lstrom/Status;
+	public final fun getWorkerSnapshots ()Ljava/util/List;
+	public final fun getWorkers ()I
+}
+
+public final class strom/NodeTopology {
+	public final fun getChildren ()Ljava/util/List;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getPath ()Lstrom/StromPath;
+	public final fun getWorkers ()I
+}
+
+public final class strom/NodeType : java/lang/Enum {
+	public static final field CHANNEL Lstrom/NodeType;
+	public static final field DAG Lstrom/NodeType;
+	public static final field STAGE Lstrom/NodeType;
+	public static final field WORKER Lstrom/NodeType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lstrom/NodeType;
+	public static fun values ()[Lstrom/NodeType;
+}
+
+public final class strom/Operation : java/lang/Enum {
+	public static final field RECEIVE Lstrom/Operation;
+	public static final field SEND Lstrom/Operation;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lstrom/Operation;
+	public static fun values ()[Lstrom/Operation;
+}
+
+public abstract interface class strom/Output {
+	public abstract fun send (Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class strom/PathSegment {
+	public fun <init> (Lstrom/NodeType;Ljava/lang/String;)V
+	public final fun component1 ()Lstrom/NodeType;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Lstrom/NodeType;Ljava/lang/String;)Lstrom/PathSegment;
+	public static synthetic fun copy$default (Lstrom/PathSegment;Lstrom/NodeType;Ljava/lang/String;ILjava/lang/Object;)Lstrom/PathSegment;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getName ()Ljava/lang/String;
+	public final fun getType ()Lstrom/NodeType;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class strom/PendingOperation {
+	public final fun getChannelPath ()Lstrom/StromPath;
+	public final fun getOperation ()Lstrom/Operation;
+	public final fun getSince ()Ljava/time/Instant;
+}
+
+public final class strom/Progress {
+	public fun <init> (JLjava/lang/Long;)V
+	public final fun component1 ()J
+	public final fun component2 ()Ljava/lang/Long;
+	public final fun copy (JLjava/lang/Long;)Lstrom/Progress;
+	public static synthetic fun copy$default (Lstrom/Progress;JLjava/lang/Long;ILjava/lang/Object;)Lstrom/Progress;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCurrent ()J
+	public final fun getTotal ()Ljava/lang/Long;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class strom/Resource {
+}
+
+public final class strom/SnapshotFormatKt {
+	public static final fun format (Lstrom/ExecutionSnapshot;)Ljava/lang/String;
+}
+
+public abstract interface class strom/Stage {
+	public abstract fun initialize (Lstrom/StageScope;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class strom/StageBuilder {
+	public final fun from (Lstrom/Connection;)Lstrom/Input;
+	public final fun resource (Lkotlin/jvm/functions/Function2;)Lstrom/Resource;
+	public final fun to (Lstrom/Connection;)Lstrom/Output;
+	public final fun work (Lkotlin/jvm/functions/Function2;)Lstrom/Stage;
+}
+
+public final class strom/StageScope : strom/CleanupScope {
+	public final fun addProgress (J)V
+	public static synthetic fun addProgress$default (Lstrom/StageScope;JILjava/lang/Object;)V
+	public final fun setProgressTotal (J)V
+	public final fun work (Lkotlin/jvm/functions/Function2;)Lstrom/Work;
+}
+
+public final class strom/Status : java/lang/Enum {
+	public static final field CANCELLED Lstrom/Status;
+	public static final field COMPLETED Lstrom/Status;
+	public static final field FAILED Lstrom/Status;
+	public static final field PENDING Lstrom/Status;
+	public static final field RUNNING Lstrom/Status;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lstrom/Status;
+	public static fun values ()[Lstrom/Status;
+}
+
+public abstract interface annotation class strom/StromDsl : java/lang/annotation/Annotation {
+}
+
+public final class strom/StromPath {
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun format (Z)Ljava/lang/String;
+	public static synthetic fun format$default (Lstrom/StromPath;ZILjava/lang/Object;)Ljava/lang/String;
+	public final fun getLast ()Lstrom/PathSegment;
+	public final fun getParent ()Lstrom/StromPath;
+	public final fun getSegments ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class strom/SubscriptionOverflowException : java/lang/IllegalStateException {
+	public fun <init> (Ljava/lang/String;I)V
+	public final fun getCapacity ()I
+	public final fun getConsumer ()Ljava/lang/String;
+}
+
+public final class strom/Work {
+}
+
+public final class strom/WorkerScope : strom/CleanupScope {
+	public final fun addProgress (J)V
+	public static synthetic fun addProgress$default (Lstrom/WorkerScope;JILjava/lang/Object;)V
+	public final fun setProgressTotal (J)V
+}
+
+public final class strom/WorkerSnapshot {
+	public final fun getEmitted ()J
+	public final fun getFinishedAt ()Ljava/time/Instant;
+	public final fun getLastProgressAt ()Ljava/time/Instant;
+	public final fun getPath ()Lstrom/StromPath;
+	public final fun getPendingOperations ()Ljava/util/List;
+	public final fun getReceived ()J
+	public final fun getStartedAt ()Ljava/time/Instant;
+	public final fun getStatus ()Lstrom/Status;
+	public final fun getTiming ()Lstrom/WorkerTiming;
+}
+
+public final class strom/WorkerTiming {
+	public final fun getBothNanos ()J
+	public final fun getProcessingNanos ()J
+	public final fun getReceivingNanos ()J
+	public final fun getSendingNanos ()J
+}
+
