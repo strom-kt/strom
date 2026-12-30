@@ -37,7 +37,10 @@ public fun interface Output<in T> {
 }
 
 /** The last consumer returned with unread items, or a producer tried to send after that consumer left. */
-public class AbandonedChannelException(public val path: StromPath, message: String) : IllegalStateException(message)
+public class AbandonedChannelException(
+    public val path: StromPath,
+    message: String,
+) : IllegalStateException(message)
 
 /** A channel declaration. Each execution gets its own bounded queue. */
 public class Connection<T> internal constructor(
@@ -58,19 +61,28 @@ public class Connection<T> internal constructor(
         return worker
     }
 
-    internal fun output(node: NodePlan, port: Int) = Output<T> { value ->
+    internal fun output(
+        node: NodePlan,
+        port: Int,
+    ) = Output<T> { value ->
         val worker = requireWorker(node)
         worker.stage.queue(this).send(worker, port, value)
     }
 
-    internal fun input(node: NodePlan, port: Int) = Input<T> {
+    internal fun input(
+        node: NodePlan,
+        port: Int,
+    ) = Input<T> {
         // iterator() is synchronous. Bind to the active execution on the first hasNext().
         object : ChannelIterator<T> {
             private var cursor: Queue<T>.Cursor? = null
 
             override suspend fun hasNext(): Boolean {
                 val worker = requireWorker(node)
-                val current = cursor ?: worker.stage.queue(this@Connection).Cursor(port).also { cursor = it }
+                val current = cursor ?: worker.stage
+                    .queue(this@Connection)
+                    .Cursor(port)
+                    .also { cursor = it }
                 return current.hasNext(worker)
             }
 
@@ -79,12 +91,16 @@ public class Connection<T> internal constructor(
     }
 }
 
-internal class Queue<T>(private val connection: Connection<T>, private val report: ExecutionReport) {
+internal class Queue<T>(
+    private val connection: Connection<T>,
+    private val report: ExecutionReport,
+) {
     private val path = connection.path
     private val outstanding = AtomicLong()
     private val pendingCleanup = AtomicLong()
     private val discarded = connection.onUndelivered?.let { Channel<T>(Channel.UNLIMITED) }
     private val channel = Channel<T>(connection.capacity, onUndeliveredElement = ::discard)
+
     // hasNext() removes an item from Kotlin's channel before next() hands it to the stage.
     private val reservations = ConcurrentHashMap.newKeySet<ChannelIterator<T>>()
     private val finishedProducers = AtomicInteger()
@@ -95,6 +111,7 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
     private val pendingReceives = AtomicInteger()
     private val lastSentAt = AtomicReference<Instant?>()
     private val lastReceivedAt = AtomicReference<Instant?>()
+
     @Volatile private var status = ChannelStatus.OPEN
     private val buffer = if (connection.capacity > 0) BufferClock() else null
 
@@ -164,7 +181,10 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         }
     }
 
-    internal fun startCleanup(scope: CoroutineScope, dag: DagScope) {
+    internal fun startCleanup(
+        scope: CoroutineScope,
+        dag: DagScope,
+    ) {
         buffer?.start()
         val queue = discarded ?: return
         val release = checkNotNull(connection.onUndelivered)
@@ -194,7 +214,11 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         discarded?.close()
     }
 
-    suspend fun send(worker: Worker, port: Int, value: T) {
+    suspend fun send(
+        worker: Worker,
+        port: Int,
+        value: T,
+    ) {
         val node = worker.stage
         // Register before checking consumers so a racing last exit cannot miss a blocked send.
         outstanding.incrementAndGet()
@@ -226,7 +250,9 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         }
     }
 
-    inner class Cursor(private val port: Int) {
+    inner class Cursor(
+        private val port: Int,
+    ) {
         private val iterator = channel.iterator()
         private var owner: Worker? = null
 
@@ -297,10 +323,20 @@ internal class Queue<T>(private val connection: Connection<T>, private val repor
         val state = status
         val remaining = outstanding.get()
         return ChannelSnapshot(
-            path, connection.capacity, topology.producers, topology.consumers,
-            sent.get(), received.get(), pendingSends.get(), pendingReceives.get(),
+            path,
+            connection.capacity,
+            topology.producers,
+            topology.consumers,
+            sent.get(),
+            received.get(),
+            pendingSends.get(),
+            pendingReceives.get(),
             if (state == ChannelStatus.DRAINING && remaining == 0L) ChannelStatus.CLOSED else state,
-            remaining, lastSentAt.get(), lastReceivedAt.get(), pendingCleanup.get(), buffer?.snapshot(),
+            remaining,
+            lastSentAt.get(),
+            lastReceivedAt.get(),
+            pendingCleanup.get(),
+            buffer?.snapshot(),
         )
     }
 }

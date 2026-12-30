@@ -11,8 +11,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
-public class SubscriptionOverflowException(public val consumer: String, public val capacity: Int) :
-    IllegalStateException("Event consumer $consumer exceeded its queue capacity of $capacity")
+public class SubscriptionOverflowException(
+    public val consumer: String,
+    public val capacity: Int,
+) : IllegalStateException("Event consumer $consumer exceeded its queue capacity of $capacity")
 
 public class ConsumerShutdownTimeoutException(
     public val consumer: String,
@@ -49,7 +51,10 @@ public class CompletionSubscription internal constructor(
      * @throws ConsumerShutdownTimeoutException if the reader exceeds [timeout].
      * @throws IllegalStateException if the reader exits early with queued events. The message includes the discarded count.
      */
-    public suspend fun shutdown(reader: Job, timeout: Duration = 1.seconds) {
+    public suspend fun shutdown(
+        reader: Job,
+        timeout: Duration = 1.seconds,
+    ) {
         require(timeout.isPositive() && timeout.isFinite()) { "Shutdown timeout must be positive and finite" }
         close()
         val timedOut = withContext(NonCancellable) {

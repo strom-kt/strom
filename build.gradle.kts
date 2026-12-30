@@ -5,14 +5,20 @@ import org.jetbrains.kotlin.gradle.dsl.abi.AbiValidationExtension
 import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
 
 plugins {
+    base
+    id("org.jlleitschuh.gradle.ktlint") version "15.0.1"
     kotlin("jvm") version "2.3.21" apply false
     id("org.jetbrains.dokka") version "2.3.1" apply false
     id("com.vanniktech.maven.publish") version "0.37.0" apply false
 }
 
-subprojects {
+allprojects {
     repositories { mavenCentral() }
+    apply(plugin = "org.jlleitschuh.gradle.ktlint")
+    ktlint { version.set("1.8.0") }
+}
 
+subprojects {
     plugins.withId("org.jetbrains.kotlin.jvm") {
         extensions.configure<KotlinJvmProjectExtension> { jvmToolchain(17) }
         dependencies {
@@ -72,7 +78,11 @@ subprojects {
         extensions.configure<PublishingExtension> {
             repositories.maven {
                 name = "preview"
-                url = rootProject.layout.buildDirectory.dir("preview").get().asFile.toURI()
+                url = rootProject.layout.buildDirectory
+                    .dir("preview")
+                    .get()
+                    .asFile
+                    .toURI()
             }
         }
         tasks.withType<Jar>().configureEach { from(rootProject.file("LICENSE")) { into("META-INF") } }

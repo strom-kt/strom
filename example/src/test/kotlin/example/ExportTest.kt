@@ -21,13 +21,16 @@ import kotlin.test.assertTrue
 
 class ExportTest {
     @Test
-    fun `only misses reach the service and bad rows retain their origin`(@TempDir dir: Path) = runTest {
+    fun `only misses reach the service and bad rows retain their origin`(
+        @TempDir dir: Path,
+    ) = runTest {
         val first = dir.resolve("a.txt").apply { writeLines(listOf("1", "bad", "2", "3")) }
         val second = dir.resolve("b.txt").apply { writeLines(listOf("4", "5", "6", "7", "2")) }
         val calls = mutableListOf<List<Int>>()
         val uploaded = mutableMapOf<String, List<String>>()
         Export(
-            listOf(first, second), cache = mapOf(2 to "cached"),
+            listOf(first, second),
+            cache = mapOf(2 to "cached"),
             fetch = { ids ->
                 calls.add(ids)
                 delay(10)
@@ -46,14 +49,23 @@ class ExportTest {
     }
 
     @Test
-    fun `cached partitions upload while fetch waits and the endpoint shows backpressure`(@TempDir dir: Path) = runTest {
+    fun `cached partitions upload while fetch waits and the endpoint shows backpressure`(
+        @TempDir dir: Path,
+    ) = runTest {
         val input = dir.resolve("input").apply { writeLines((1..54).map(Int::toString)) }
         val release = CompletableDeferred<Unit>()
         val started = mutableListOf<String>()
         val export = Export(
-            listOf(input), cache = (5..54).associateWith { "cached" },
-            fetch = { ids -> release.await(); ids.associateWith { "fetched" } },
-            upload = { file -> started.add(file.name); release.await() },
+            listOf(input),
+            cache = (5..54).associateWith { "cached" },
+            fetch = { ids ->
+                release.await()
+                ids.associateWith { "fetched" }
+            },
+            upload = { file ->
+                started.add(file.name)
+                release.await()
+            },
             uploadWorkers = 2,
         )
         lateinit var execution: DagExecution
@@ -84,13 +96,19 @@ class ExportTest {
     }
 
     @Test
-    fun `failed upload cancels the export and cleans queued files`(@TempDir dir: Path) = runTest {
+    fun `failed upload cancels the export and cleans queued files`(
+        @TempDir dir: Path,
+    ) = runTest {
         val input = dir.resolve("input").apply { writeLines(List(100) { "1" }) }
         lateinit var execution: DagExecution
         val export = Export(
-            listOf(input), cache = mapOf(1 to "cached"),
+            listOf(input),
+            cache = mapOf(1 to "cached"),
             fetch = { error("unexpected miss") },
-            upload = { delay(10); error("storage unavailable") },
+            upload = {
+                delay(10)
+                error("storage unavailable")
+            },
             uploadWorkers = 1,
         )
         val failure = assertFailsWith<DagExecutionException> { export.run(dir) { execution = it } }

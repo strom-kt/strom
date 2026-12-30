@@ -19,9 +19,17 @@ public class ExecutionSummary internal constructor(
     public val isFinal: Boolean,
 )
 
-internal fun ExecutionSnapshot.summary() = ExecutionSummary(
-    id, topology, root.status, root.startedAt, root.finishedAt, cleanupFailures, capturedAt, isFinal,
-)
+internal fun ExecutionSnapshot.summary() =
+    ExecutionSummary(
+        id,
+        topology,
+        root.status,
+        root.startedAt,
+        root.finishedAt,
+        cleanupFailures,
+        capturedAt,
+        isFinal,
+    )
 
 /** Application-owned registry. Only executions explicitly started with this registry appear here. */
 public class ExecutionRegistry internal constructor(
@@ -42,9 +50,13 @@ public class ExecutionRegistry internal constructor(
         require(maxRetainedExecutions > 0) { "maxRetainedExecutions must be positive" }
     }
 
-    private class Entry(val snapshot: ExecutionSnapshot, val added: TimeMark) {
+    private class Entry(
+        val snapshot: ExecutionSnapshot,
+        val added: TimeMark,
+    ) {
         val summary = snapshot.summary()
     }
+
     private val running = mutableMapOf<UUID, DagExecution>()
     private val finished = linkedMapOf<UUID, Entry>()
     private val subscriptions = mutableSetOf<CompletionSubscription>()
@@ -65,8 +77,7 @@ public class ExecutionRegistry internal constructor(
     }
 
     /** Samples runs listed as active at the start of the query. Some may finish while being sampled. */
-    public fun runningSnapshots(): List<ExecutionSnapshot> =
-        synchronized(this) { running.values.toList() }.map { it.snapshot() }
+    public fun runningSnapshots(): List<ExecutionSnapshot> = synchronized(this) { running.values.toList() }.map { it.snapshot() }
 
     /** Oldest completion first. Expiration is lazy and never requires a background task. */
     @Synchronized public fun finishedSnapshots(): List<ExecutionSnapshot> {
@@ -89,7 +100,10 @@ public class ExecutionRegistry internal constructor(
      * while the queue is full disconnects only this subscriber. Its reader drains the queue and
      * then throws [SubscriptionOverflowException].
      */
-    @Synchronized public fun subscribe(name: String, capacity: Int = 1000): CompletionSubscription {
+    @Synchronized public fun subscribe(
+        name: String,
+        capacity: Int = 1000,
+    ): CompletionSubscription {
         require(name.isNotBlank()) { "A completion consumer needs a name" }
         require(capacity in 1 until Int.MAX_VALUE) { "Expected a positive bounded capacity for $name" }
         return CompletionSubscription(name, capacity) { subscription ->

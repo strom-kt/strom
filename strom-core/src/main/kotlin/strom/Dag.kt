@@ -39,29 +39,36 @@ public class Dag internal constructor(
     public fun toMermaid(): String = topology.toMermaid()
 
     /** Show the declared stages and channel routes without initializing resources. */
-    public fun format(): String = buildString {
-        fun appendNode(node: NodeTopology, indent: String) {
-            if (node.workers == 0) {
-                appendLine("${indent}dag ${node.name}")
-                node.children.forEach { appendNode(it, "$indent  ") }
-            } else {
-                appendLine("${indent}stage ${node.name} (workers=${node.workers})")
+    public fun format(): String =
+        buildString {
+            fun appendNode(
+                node: NodeTopology,
+                indent: String,
+            ) {
+                if (node.workers == 0) {
+                    appendLine("${indent}dag ${node.name}")
+                    node.children.forEach { appendNode(it, "$indent  ") }
+                } else {
+                    appendLine("${indent}stage ${node.name} (workers=${node.workers})")
+                }
             }
-        }
-        appendNode(topology.root, "")
-        for (channel in topology.channels) {
-            val sources = channel.producers.joinToString()
-            val targets = channel.consumers.joinToString()
-            appendLine("$sources → ${channel.path} (capacity=${channel.capacity}) → $targets")
-        }
-    }.trimEnd()
+            appendNode(topology.root, "")
+            for (channel in topology.channels) {
+                val sources = channel.producers.joinToString()
+                val targets = channel.consumers.joinToString()
+                appendLine("$sources → ${channel.path} (capacity=${channel.capacity}) → $targets")
+            }
+        }.trimEnd()
 
     /**
      * Starts a child of [scope]. Cancelling the scope cancels the execution. A failure can cancel
      * a non-supervising scope even if nobody calls [DagExecution.await]. Use [run] instead if
      * you only need the final result.
      */
-    public fun start(scope: CoroutineScope, registry: ExecutionRegistry? = null): DagExecution {
+    public fun start(
+        scope: CoroutineScope,
+        registry: ExecutionRegistry? = null,
+    ): DagExecution {
         val report = ExecutionReport()
         val channels = connections.map { Queue(it, report) }
         val root = Node(plan, channels)
@@ -69,6 +76,7 @@ public class Dag internal constructor(
         var started = false
         val notified = if (registry != null) CompletableDeferred<Unit>() else null
         lateinit var execution: DagExecution
+
         fun publish(snapshot: ExecutionSnapshot) {
             try {
                 registry?.complete(snapshot)
@@ -115,8 +123,7 @@ public class Dag internal constructor(
      * Caller cancellation and a primary JVM [Error] propagate without wrapping.
      * @throws DagExecutionException on ordinary execution failure, with the final snapshot and cause.
      */
-    public suspend fun run(registry: ExecutionRegistry? = null): ExecutionSnapshot =
-        coroutineScope { start(this, registry).await() }
+    public suspend fun run(registry: ExecutionRegistry? = null): ExecutionSnapshot = coroutineScope { start(this, registry).await() }
 }
 
 @DslMarker
@@ -128,7 +135,12 @@ internal class WiringState {
     var failure: IllegalStateException? = null
         private set
 
-    fun <T> declare(kind: String, parent: NodePlan, name: String, block: () -> T): T {
+    fun <T> declare(
+        kind: String,
+        parent: NodePlan,
+        name: String,
+        block: () -> T,
+    ): T {
         try {
             return block()
         } catch (cause: Throwable) {
@@ -171,24 +183,25 @@ public class DagBuilder internal constructor(
         capacity: Int = 64,
         cleanupWorkers: Int = 1,
         onUndelivered: (suspend CleanupContext.(T) -> Unit)? = null,
-    ): Connection<T> = state.declare("channel", parent, name) {
-        parent.checkWiring()
-        require(name.isNotBlank() && '/' !in name) {
-            "Invalid channel name '$name' in ${parent.path}: expected a nonblank name without '/'"
+    ): Connection<T> =
+        state.declare("channel", parent, name) {
+            parent.checkWiring()
+            require(name.isNotBlank() && '/' !in name) {
+                "Invalid channel name '$name' in ${parent.path}: expected a nonblank name without '/'"
+            }
+            require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
+            require(cleanupWorkers > 0) { "Channel $name needs at least one cleanup worker" }
+            val path = StromPath(parent.path, PathSegment(NodeType.CHANNEL, name))
+            require(cleanupWorkers == 1 || onUndelivered != null) {
+                "Channel $path requires an onUndelivered callback for cleanupWorkers > 1"
+            }
+            val channels = state.channels
+            require(channels.none { it.path == path }) { "Duplicate channel: $path" }
+            Connection(path, capacity, cleanupWorkers, onUndelivered, channels.size).also {
+                channels.add(it)
+                parent.localChannels.add(it)
+            }
         }
-        require(capacity in 0 until Int.MAX_VALUE) { "Expected a bounded capacity for $name" }
-        require(cleanupWorkers > 0) { "Channel $name needs at least one cleanup worker" }
-        val path = StromPath(parent.path, PathSegment(NodeType.CHANNEL, name))
-        require(cleanupWorkers == 1 || onUndelivered != null) {
-            "Channel $path requires an onUndelivered callback for cleanupWorkers > 1"
-        }
-        val channels = state.channels
-        require(channels.none { it.path == path }) { "Duplicate channel: $path" }
-        Connection(path, capacity, cleanupWorkers, onUndelivered, channels.size).also {
-            channels.add(it)
-            parent.localChannels.add(it)
-        }
-    }
 
     /**
      * Wire ports synchronously. After validation, initialization, work and cleanup run on
@@ -199,19 +212,24 @@ public class DagBuilder internal constructor(
         workers: Int = 1,
         dispatcher: CoroutineDispatcher? = null,
         factory: StageBuilder.() -> Stage,
-    ): Unit = state.declare("stage", parent, name) {
-        parent.checkWiring()
-        require(workers > 0) { "Stage $name needs at least one worker" }
-        val node = parent.add(name, workers, dispatcher)
-        try {
-            node.operation = StageBuilder(node, state.channels).wire(factory)
-        } finally {
-            node.finishWiring()
+    ): Unit =
+        state.declare("stage", parent, name) {
+            parent.checkWiring()
+            require(workers > 0) { "Stage $name needs at least one worker" }
+            val node = parent.add(name, workers, dispatcher)
+            try {
+                node.operation = StageBuilder(node, state.channels).wire(factory)
+            } finally {
+                node.finishWiring()
+            }
         }
-    }
 
     /** A nested DAG can override its parent's dispatcher while sharing its failure boundary. */
-    public fun dag(name: String, dispatcher: CoroutineDispatcher? = null, build: DagBuilder.() -> Unit): Unit =
+    public fun dag(
+        name: String,
+        dispatcher: CoroutineDispatcher? = null,
+        build: DagBuilder.() -> Unit,
+    ): Unit =
         state.declare("DAG", parent, name) {
             parent.checkWiring()
             DagBuilder(parent.add(name, 0, dispatcher), state).wire(build)
@@ -270,6 +288,7 @@ private fun validate(channels: List<Connection<*>>) {
     // Each stage on the current path maps to the channel we followed out of it.
     val visiting = linkedMapOf<NodePlan, Connection<*>>()
     val visited = mutableSetOf<NodePlan>()
+
     fun visit(node: NodePlan) {
         if (node in visited) return
         require(node !in visiting) {

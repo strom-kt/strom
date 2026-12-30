@@ -37,55 +37,60 @@ public class Batch<T>(
         require(maxWait.isPositive()) { "maxWait must be positive" }
     }
 
-    override suspend fun StageScope.initialize(): Work = work {
-        var buffer = mutableListOf<T>()
-        if (onDiscard != null) {
-            onCleanup {
-                for (item in buffer) {
-                    attempt { onDiscard(item) }
-                }
-            }
-        }
-
-        suspend fun flush() {
-            val batch = buffer
-            buffer = mutableListOf()
-            output.send(batch)
-        }
-
-        if (maxWait.isInfinite() || size == 1) {
-            for (element in input) {
-                buffer.add(element)
-                if (buffer.size == size) flush()
-            }
-        } else coroutineScope {
-            val iterator = input.iterator()
-            var deadline: Deferred<Unit>? = null
-            while (true) {
-                val timer = deadline
-                val available = if (timer == null) iterator.hasNext() else {
-                    // Keep the receive alive across a flush. Cancelling it could discard a racing item.
-                    val pending = async(start = CoroutineStart.UNDISPATCHED) { iterator.hasNext() }
-                    select {
-                        timer.onAwait {
-                            flush()
-                            pending.await()
-                        }
-                        pending.onAwait { it }
+    override suspend fun StageScope.initialize(): Work =
+        work {
+            var buffer = mutableListOf<T>()
+            if (onDiscard != null) {
+                onCleanup {
+                    for (item in buffer) {
+                        attempt { onDiscard(item) }
                     }
                 }
-                if (!available) break
-                buffer.add(iterator.next())
-                if (buffer.size == size) {
+            }
+
+            suspend fun flush() {
+                val batch = buffer
+                buffer = mutableListOf()
+                output.send(batch)
+            }
+
+            if (maxWait.isInfinite() || size == 1) {
+                for (element in input) {
+                    buffer.add(element)
+                    if (buffer.size == size) flush()
+                }
+            } else {
+                coroutineScope {
+                    val iterator = input.iterator()
+                    var deadline: Deferred<Unit>? = null
+                    while (true) {
+                        val timer = deadline
+                        val available = if (timer == null) {
+                            iterator.hasNext()
+                        } else {
+                            // Keep the receive alive across a flush. Cancelling it could discard a racing item.
+                            val pending = async(start = CoroutineStart.UNDISPATCHED) { iterator.hasNext() }
+                            select {
+                                timer.onAwait {
+                                    flush()
+                                    pending.await()
+                                }
+                                pending.onAwait { it }
+                            }
+                        }
+                        if (!available) break
+                        buffer.add(iterator.next())
+                        if (buffer.size == size) {
+                            deadline?.cancel()
+                            deadline = null
+                            flush()
+                        } else if (buffer.size == 1) {
+                            deadline = async(start = CoroutineStart.UNDISPATCHED) { delay(maxWait) }
+                        }
+                    }
                     deadline?.cancel()
-                    deadline = null
-                    flush()
-                } else if (buffer.size == 1) {
-                    deadline = async(start = CoroutineStart.UNDISPATCHED) { delay(maxWait) }
                 }
             }
-            deadline?.cancel()
+            if (buffer.isNotEmpty()) flush()
         }
-        if (buffer.isNotEmpty()) flush()
-    }
 }

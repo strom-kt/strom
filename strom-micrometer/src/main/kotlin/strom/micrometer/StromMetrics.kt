@@ -14,10 +14,10 @@ import strom.NodeSnapshot
 import strom.NodeType
 import strom.StromPath
 import strom.SubscriptionOverflowException
-import java.time.Duration as Elapsed
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import java.time.Duration as Elapsed
 
 /**
  * Attach before starting executions. Use one collector per registry and meter namespace.
@@ -117,7 +117,12 @@ public class StromMetrics(
 
     private fun recordCounters(snapshot: ExecutionSnapshot) {
         val baseline = previous.getOrPut(snapshot.id) { mutableMapOf() }
-        fun increment(name: String, tags: Tags, count: Long) {
+
+        fun increment(
+            name: String,
+            tags: Tags,
+            count: Long,
+        ) {
             val counter = meterRegistry.counter(name, tags)
             val delta = count - (baseline.put(name to tags, count) ?: 0L)
             if (delta > 0) counter.increment(delta.toDouble())

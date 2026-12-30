@@ -19,59 +19,63 @@ import kotlin.io.path.name
 import kotlin.io.path.writeLines
 import kotlin.time.Duration.Companion.minutes
 
-fun main(args: Array<String>) = runBlocking(Dispatchers.IO) {
-    require(args.size <= 2) {
-        "Usage: export [fetchWorkers] [uploadWorkers]"
-    }
-    val directory = createTempDirectory(Path("build").createDirectories(), "catalog-")
-    val uploads = directory.resolve("uploads").createDirectory()
-    val productIds = 1..1000
-    val inputs = productIds.chunked(100).mapIndexed { index, ids ->
-        directory.resolve("input-$index.txt").apply {
-            writeLines(ids.map(Int::toString) + "invalid")
+fun main(args: Array<String>) =
+    runBlocking(Dispatchers.IO) {
+        require(args.size <= 2) {
+            "Usage: export [fetchWorkers] [uploadWorkers]"
         }
-    }
-    val export = Export(
-        inputs,
-        cache = productIds.filter { it % 2 == 0 }.associateWith {
-            "Product $it"
-        },
-        fetch = { ids ->
-            delay(1000)
-            ids.filter {
-                it % 13 != 0
-            }.associateWith {
+        val directory = createTempDirectory(Path("build").createDirectories(), "catalog-")
+        val uploads = directory.resolve("uploads").createDirectory()
+        val productIds = 1..1000
+        val inputs = productIds.chunked(100).mapIndexed { index, ids ->
+            directory.resolve("input-$index.txt").apply {
+                writeLines(ids.map(Int::toString) + "invalid")
+            }
+        }
+        val export = Export(
+            inputs,
+            cache = productIds.filter { it % 2 == 0 }.associateWith {
                 "Product $it"
+            },
+            fetch = { ids ->
+                delay(1000)
+                ids
+                    .filter {
+                        it % 13 != 0
+                    }.associateWith {
+                        "Product $it"
+                    }
+            },
+            upload = { file ->
+                delay(1250)
+                file.copyTo(uploads.resolve(file.name))
+            },
+            fetchWorkers = args.getOrNull(0)?.toInt() ?: 2,
+            uploadWorkers = args.getOrNull(1)?.toInt() ?: 2,
+        )
+        println("Export directory: ${directory.toAbsolutePath()}")
+        val registry = ExecutionRegistry()
+        StromMonitor(registry).use { dashboard ->
+            println("Strom Monitor: ${dashboard.url}")
+            var monitor: Monitor? = null
+            try {
+                export.run(directory, registry) { run ->
+                    monitor = Monitor(run)
+                    println("Execution: ${dashboard.url}executions/${run.id}")
+                    println("Live snapshot: ${monitor.url}")
+                }
+                println("Uploaded ${uploads.listDirectoryEntries().size} files")
+            } finally {
+                monitor?.close()
             }
-        },
-        upload = { file ->
-            delay(1250)
-            file.copyTo(uploads.resolve(file.name))
-        },
-        fetchWorkers = args.getOrNull(0)?.toInt() ?: 2,
-        uploadWorkers = args.getOrNull(1)?.toInt() ?: 2,
-    )
-    println("Export directory: ${directory.toAbsolutePath()}")
-    val registry = ExecutionRegistry()
-    StromMonitor(registry).use { dashboard ->
-        println("Strom Monitor: ${dashboard.url}")
-        var monitor: Monitor? = null
-        try {
-            export.run(directory, registry) { run ->
-                monitor = Monitor(run)
-                println("Execution: ${dashboard.url}executions/${run.id}")
-                println("Live snapshot: ${monitor.url}")
-            }
-            println("Uploaded ${uploads.listDirectoryEntries().size} files")
-        } finally {
-            monitor?.close()
+            println("Inspect the finished execution for 3 minutes, or press Ctrl+C to exit.")
+            delay(3.minutes)
         }
-        println("Inspect the finished execution for 3 minutes, or press Ctrl+C to exit.")
-        delay(3.minutes)
     }
-}
 
-class Monitor(private val run: DagExecution) : AutoCloseable {
+class Monitor(
+    private val run: DagExecution,
+) : AutoCloseable {
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     val url = "http://127.0.0.1:${server.address.port}/snapshot"
 
@@ -88,37 +92,39 @@ class Monitor(private val run: DagExecution) : AutoCloseable {
         server.start()
     }
 
-    private fun snapshotText() = buildString {
-        val snapshot = run.snapshot()
-        appendLine("Execution ${snapshot.id} started ${snapshot.root.startedAt} capturedAt=${snapshot.capturedAt}")
-        snapshot.firstFailure?.let {
-            appendLine("Failure: ${it.path} ${it.exceptionType}: ${it.message}")
-        }
-        val cleanup = snapshot.cleanupFailures
-        if (cleanup.count > 0) {
-            appendLine("Cleanup failures: ${cleanup.count} (${cleanup.omitted} omitted)")
-            for (entry in cleanup.entries) {
-                appendLine("  ${entry.path.format(includeTypes = true)} ${entry.exceptionType}: ${entry.message}")
+    private fun snapshotText() =
+        buildString {
+            val snapshot = run.snapshot()
+            appendLine("Execution ${snapshot.id} started ${snapshot.root.startedAt} capturedAt=${snapshot.capturedAt}")
+            snapshot.firstFailure?.let {
+                appendLine("Failure: ${it.path} ${it.exceptionType}: ${it.message}")
+            }
+            val cleanup = snapshot.cleanupFailures
+            if (cleanup.count > 0) {
+                appendLine("Cleanup failures: ${cleanup.count} (${cleanup.omitted} omitted)")
+                for (entry in cleanup.entries) {
+                    appendLine("  ${entry.path.format(includeTypes = true)} ${entry.exceptionType}: ${entry.message}")
+                }
+            }
+            snapshot.cleanupFailures.fatal?.let {
+                appendLine("Fatal cleanup error: ${it.path.format(includeTypes = true)} ${it.exceptionType}: ${it.message}")
+            }
+
+            fun show(node: NodeSnapshot) {
+                append("${node.path} ${node.status} workers=${node.activeWorkers}/${node.workers}")
+                appendLine(" received=${node.received} emitted=${node.emitted} lastProgressAt=${node.lastProgressAt}")
+                node.children.forEach(::show)
+            }
+            show(snapshot.root)
+            appendLine()
+            for (queue in snapshot.channels) {
+                append("${queue.path} depth=${queue.estimatedDepth}/${queue.capacity} pendingSends=${queue.pendingSends}")
+                append(" pendingReceives=${queue.pendingReceives} outstanding=${queue.outstanding}")
+                append(" pendingCleanup=${queue.pendingCleanup} status=${queue.status}")
+                append(" sent=${queue.sent} received=${queue.received}")
+                appendLine(" lastSentAt=${queue.lastSentAt} lastReceivedAt=${queue.lastReceivedAt}")
             }
         }
-        snapshot.cleanupFailures.fatal?.let {
-            appendLine("Fatal cleanup error: ${it.path.format(includeTypes = true)} ${it.exceptionType}: ${it.message}")
-        }
-        fun show(node: NodeSnapshot) {
-            append("${node.path} ${node.status} workers=${node.activeWorkers}/${node.workers}")
-            appendLine(" received=${node.received} emitted=${node.emitted} lastProgressAt=${node.lastProgressAt}")
-            node.children.forEach(::show)
-        }
-        show(snapshot.root)
-        appendLine()
-        for (queue in snapshot.channels) {
-            append("${queue.path} depth=${queue.estimatedDepth}/${queue.capacity} pendingSends=${queue.pendingSends}")
-            append(" pendingReceives=${queue.pendingReceives} outstanding=${queue.outstanding}")
-            append(" pendingCleanup=${queue.pendingCleanup} status=${queue.status}")
-            append(" sent=${queue.sent} received=${queue.received}")
-            appendLine(" lastSentAt=${queue.lastSentAt} lastReceivedAt=${queue.lastReceivedAt}")
-        }
-    }
 
     override fun close() = server.stop(0)
 }

@@ -11,10 +11,14 @@ public fun interface Stage {
 }
 
 /** The body shared by a stage's workers. Create it with [StageScope.work]. */
-public class Work internal constructor(internal val block: suspend WorkerScope.() -> Unit)
+public class Work internal constructor(
+    internal val block: suspend WorkerScope.() -> Unit,
+)
 
 // The DSL returns a Stage during wiring and a Work during initialization.
-internal class WorkDefinition<T : Any>(private val path: StromPath) {
+internal class WorkDefinition<T : Any>(
+    private val path: StromPath,
+) {
     private var defined: T? = null
 
     @Synchronized
@@ -36,7 +40,9 @@ public class Resource<T> internal constructor(
     internal val create: suspend CleanupScope.() -> T,
 )
 
-internal class DagScope(parent: CleanupScope?) : CleanupScope(parent)
+internal class DagScope(
+    parent: CleanupScope?,
+) : CleanupScope(parent)
 
 // Keep increments allocation-free and read both counts under the same lock.
 internal class StageProgress {
@@ -83,7 +89,9 @@ public class StageScope internal constructor(
 }
 
 /** Each worker has its own cleanup stack. */
-public class WorkerScope internal constructor(private val stage: StageScope) : CleanupScope(stage) {
+public class WorkerScope internal constructor(
+    private val stage: StageScope,
+) : CleanupScope(stage) {
     /** Set or revise the nonnegative total for all workers without resetting their shared count. */
     public fun setProgressTotal(total: Long): Unit = stage.setProgressTotal(total)
 
@@ -121,7 +129,9 @@ public class CleanupContext internal constructor(
 }
 
 @StromDsl
-public sealed class CleanupScope(private val parent: CleanupScope?) {
+public sealed class CleanupScope(
+    private val parent: CleanupScope?,
+) {
     private var callbacks: MutableList<suspend CleanupContext.() -> Unit>? = mutableListOf()
     private var values: MutableMap<Resource<*>, Any?>? = null
 
@@ -160,7 +170,10 @@ public sealed class CleanupScope(private val parent: CleanupScope?) {
         checkNotNull(callbacks) { "Cleanup has already started" }.add(callback)
     }
 
-    internal suspend fun cleanup(path: StromPath, report: ExecutionReport) {
+    internal suspend fun cleanup(
+        path: StromPath,
+        report: ExecutionReport,
+    ) {
         val stack = synchronized(this) { checkNotNull(callbacks).also { callbacks = null } }
         val context = CleanupContext(path, report, this)
         for (callback in stack.asReversed()) {

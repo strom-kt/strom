@@ -15,7 +15,9 @@ import kotlin.test.assertTrue
 
 class UploadTest {
     @Test
-    fun `two uploads start before the final writer finishes`(@TempDir dir: Path) = runTest {
+    fun `two uploads start before the final writer finishes`(
+        @TempDir dir: Path,
+    ) = runTest {
         val releaseWriter = CompletableDeferred<Unit>()
         val releaseUploads = CompletableDeferred<Unit>()
         val started = mutableListOf<String>()
@@ -51,7 +53,14 @@ class UploadTest {
         val execution = pipeline.start(this)
         testScheduler.runCurrent()
         assertEquals(2, started.size)
-        assertEquals(Status.COMPLETED, execution.snapshot().root.child("results").status)
+        assertEquals(
+            Status.COMPLETED,
+            execution
+                .snapshot()
+                .root
+                .child("results")
+                .status,
+        )
         assertEquals(ChannelStatus.OPEN, execution.snapshot().channel("files").status)
         releaseWriter.complete(Unit)
         releaseUploads.complete(Unit)
@@ -61,7 +70,9 @@ class UploadTest {
     }
 
     @Test
-    fun `failed upload deletes its temporary file and fails the run`(@TempDir dir: Path) = runTest {
+    fun `failed upload deletes its temporary file and fails the run`(
+        @TempDir dir: Path,
+    ) = runTest {
         val file = dir.resolve("result")
         file.writeText("finished")
         val pipeline = dag("export") {
@@ -74,15 +85,19 @@ class UploadTest {
         assertTrue(dir.listDirectoryEntries().isEmpty())
     }
 
-    private class Upload(val files: Input<Path>, val upload: suspend (String) -> Unit) : Stage {
-        override suspend fun StageScope.initialize(): Work = work {
-            for (file in files) {
-                try {
-                    upload(file.readText())
-                } finally {
-                    file.deleteExisting()
+    private class Upload(
+        val files: Input<Path>,
+        val upload: suspend (String) -> Unit,
+    ) : Stage {
+        override suspend fun StageScope.initialize(): Work =
+            work {
+                for (file in files) {
+                    try {
+                        upload(file.readText())
+                    } finally {
+                        file.deleteExisting()
+                    }
                 }
             }
-        }
     }
 }

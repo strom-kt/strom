@@ -12,7 +12,11 @@ import kotlin.time.TimeSource
 private val loopbackHost = Regex("""(?:127\.0\.0\.1|localhost|\[::1])(?::[0-9]{1,5})?""", RegexOption.IGNORE_CASE)
 
 /** Read-only local dashboard. Close it to stop serving; the application owns the registry and runs. */
-public class StromMonitor internal constructor(registry: ExecutionRegistry, port: Int, clock: TimeSource) : AutoCloseable {
+public class StromMonitor internal constructor(
+    registry: ExecutionRegistry,
+    port: Int,
+    clock: TimeSource,
+) : AutoCloseable {
     /** Starts listening on `127.0.0.1` immediately. Pass zero to let the OS choose a port and read [url]. */
     public constructor(registry: ExecutionRegistry, port: Int = 0) : this(registry, port, TimeSource.Monotonic)
 

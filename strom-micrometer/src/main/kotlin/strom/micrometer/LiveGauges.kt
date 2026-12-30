@@ -10,21 +10,38 @@ import strom.Status
 import java.time.Duration
 import java.time.Instant
 
-internal class LiveGauges(private val meters: MeterRegistry) {
-    private data class Key(val name: String, val tags: Tags)
+internal class LiveGauges(
+    private val meters: MeterRegistry,
+) {
+    private data class Key(
+        val name: String,
+        val tags: Tags,
+    )
+
     private val registered = mutableMapOf<Key, Gauge>()
+
     @Volatile private var values: Map<Key, Double> = emptyMap()
 
     fun update(live: List<ExecutionSnapshot>) {
         val next = mutableMapOf<Key, Double>()
-        fun sum(name: String, tags: Tags, count: Number) {
+
+        fun sum(
+            name: String,
+            tags: Tags,
+            count: Number,
+        ) {
             next.merge(Key(name, tags), count.toDouble(), Double::plus)
         }
 
         for (snapshot in live) {
             val root = snapshot.root
             val dag = Tags.of("dag", root.path.format())
-            fun age(name: String, tags: Tags, since: Instant?) {
+
+            fun age(
+                name: String,
+                tags: Tags,
+                since: Instant?,
+            ) {
                 val seconds = since?.let { Duration.between(it, snapshot.capturedAt).toMillis().coerceAtLeast(0) / 1000.0 }
                 next.merge(Key(name, tags), seconds ?: 0.0, ::maxOf)
             }

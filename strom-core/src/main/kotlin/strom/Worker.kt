@@ -49,7 +49,11 @@ internal class Worker(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<Worker>
 
-    class Pending(val operation: Operation, val channel: StromPath, val startedNanos: Long)
+    class Pending(
+        val operation: Operation,
+        val channel: StromPath,
+        val startedNanos: Long,
+    )
 
     @Volatile private var working = false
 
@@ -82,7 +86,11 @@ internal class Worker(
         }
     }
 
-    suspend fun execute(work: Work, report: ExecutionReport, parent: StageScope) {
+    suspend fun execute(
+        work: Work,
+        report: ExecutionReport,
+        parent: StageScope,
+    ) {
         synchronized(this) {
             startedAt = Instant.now()
             status = Status.RUNNING
@@ -114,13 +122,19 @@ internal class Worker(
         if (status == Status.PENDING) status = Status.CANCELLED
     }
 
-    @Synchronized fun begin(operation: Operation, channel: StromPath): Pending {
+    @Synchronized fun begin(
+        operation: Operation,
+        channel: StromPath,
+    ): Pending {
         account()
         if (operation == Operation.SEND) sends++
         return Pending(operation, channel, since).also { pending.add(it) }
     }
 
-    @Synchronized fun end(operation: Pending, sentAt: Instant? = null) {
+    @Synchronized fun end(
+        operation: Pending,
+        sentAt: Instant? = null,
+    ) {
         account()
         if (operation.operation == Operation.SEND) sends--
         pending.remove(operation)
@@ -142,12 +156,23 @@ internal class Worker(
     @Synchronized fun snapshot(): WorkerSnapshot {
         if (working) account()
         // Anchor monotonic wait durations to the current wall clock, which may have shifted since startup.
-        val operations = if (pending.isEmpty()) emptyList() else buildList(pending.size) {
-            val now = Instant.now()
-            pending.mapTo(this) { PendingOperation(it.operation, it.channel, now.minusNanos(since - it.startedNanos)) }
+        val operations = if (pending.isEmpty()) {
+            emptyList()
+        } else {
+            buildList(pending.size) {
+                val now = Instant.now()
+                pending.mapTo(this) { PendingOperation(it.operation, it.channel, now.minusNanos(since - it.startedNanos)) }
+            }
         }
         return WorkerSnapshot(
-            path, status, startedAt, finishedAt, lastProgressAt, received, emitted, operations,
+            path,
+            status,
+            startedAt,
+            finishedAt,
+            lastProgressAt,
+            received,
+            emitted,
+            operations,
             WorkerTiming(receiving, sending, both, processing),
         )
     }
