@@ -167,6 +167,68 @@ class WorkerSnapshotTest {
     }
 
     @Test
+    fun `buffer time follows occupancy and stops when the last item drains`() = runTest {
+        val sendFirst = CompletableDeferred<Unit>()
+        val sendSecond = CompletableDeferred<Unit>()
+        val finishProducer = CompletableDeferred<Unit>()
+        val takeFirst = CompletableDeferred<Unit>()
+        val takeSecond = CompletableDeferred<Unit>()
+        val finishConsumer = CompletableDeferred<Unit>()
+        val execution = dag("pipeline") {
+            val items = channel<Int>("items", 2)
+            stage("source") {
+                val output = to(items)
+                work {
+                    sendFirst.await()
+                    output.send(1)
+                    sendSecond.await()
+                    output.send(2)
+                    finishProducer.await()
+                }
+            }
+            stage("sink") {
+                val input = from(items)
+                work {
+                    takeFirst.await()
+                    for (item in input) {
+                        if (item == 1) takeSecond.await() else finishConsumer.await()
+                    }
+                }
+            }
+        }.start(this)
+
+        fun checkTiming(depth: Long, status: ChannelStatus = ChannelStatus.OPEN) {
+            testScheduler.runCurrent()
+            val channel = execution.snapshot().channel("items")
+            assertEquals(depth, channel.estimatedDepth)
+            assertEquals(status, channel.status)
+            val before = assertNotNull(channel.bufferTiming)
+            val after = assertNotNull(execution.snapshot().channel("items").bufferTiming)
+            fun checkCounter(previous: Long, current: Long, ticking: Boolean) {
+                if (ticking) assertTrue(current > previous) else assertEquals(previous, current)
+            }
+            checkCounter(before.emptyNanos, after.emptyNanos, depth == 0L && status == ChannelStatus.OPEN)
+            checkCounter(before.partialNanos, after.partialNanos, depth == 1L)
+            checkCounter(before.fullNanos, after.fullNanos, depth == 2L)
+        }
+
+        checkTiming(0)
+        sendFirst.complete(Unit)
+        checkTiming(1)
+        sendSecond.complete(Unit)
+        checkTiming(2)
+        takeFirst.complete(Unit)
+        checkTiming(1)
+        finishProducer.complete(Unit)
+        checkTiming(1, ChannelStatus.DRAINING)
+        takeSecond.complete(Unit)
+        // Keep the sink alive so the final snapshot cache cannot hide a ticking clock.
+        checkTiming(0, ChannelStatus.CLOSED)
+        finishConsumer.complete(Unit)
+        execution.await()
+    }
+
+    @Test
     fun `overlapping send and receive count once and stop at cancellation`() = runTest {
         val execution = dag("pipeline") {
             val a = channel<Int>("a", 0)
