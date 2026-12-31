@@ -49,7 +49,7 @@ subprojects {
             extensions.configure<AbiValidationExtension> { enabled.set(true) }
         }
         group = "io.github.strom-kt"
-        version = providers.gradleProperty("releaseVersion").getOrElse("0.6.0-SNAPSHOT")
+        version = providers.gradleProperty("releaseVersion").getOrElse("0.7.0-SNAPSHOT")
         extensions.configure<MavenPublishBaseExtension> {
             publishToMavenCentral(automaticRelease = false)
             signAllPublications()

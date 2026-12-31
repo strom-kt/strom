@@ -33,7 +33,7 @@ Add `strom-monitor` to `build.gradle.kts`. It includes `strom-core`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-monitor:0.5.0")
+    implementation("io.github.strom-kt:strom-monitor:0.6.0")
 }
 ```
 

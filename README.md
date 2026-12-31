@@ -37,7 +37,7 @@ Strom requires Java 17 or later. To install it from Maven Central, add this to `
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-core:0.5.0")
+    implementation("io.github.strom-kt:strom-core:0.6.0")
 }
 ```
 
@@ -46,8 +46,8 @@ below. Each includes `strom-core`, so you can omit the separate core dependency.
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-monitor:0.5.0")
-    implementation("io.github.strom-kt:strom-micrometer:0.5.0")
+    implementation("io.github.strom-kt:strom-monitor:0.6.0")
+    implementation("io.github.strom-kt:strom-micrometer:0.6.0")
 }
 ```
 

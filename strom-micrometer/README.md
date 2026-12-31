@@ -10,7 +10,7 @@ Add `strom-micrometer` to `build.gradle.kts`. It includes `strom-core`.
 
 ```kotlin
 dependencies {
-    implementation("io.github.strom-kt:strom-micrometer:0.5.0")
+    implementation("io.github.strom-kt:strom-micrometer:0.6.0")
 }
 ```
 
