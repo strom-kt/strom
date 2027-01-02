@@ -923,10 +923,10 @@ includes external I/O. A child coroutine may still be doing useful work while
 another has an operation pending. Sum durations across workers before computing
 stage percentages. Cleanup is outside these timings.
 
-`ChannelSnapshot.bufferTiming` estimates time empty, partially filled and full
-from changes in `estimatedDepth`, from channel startup until drained or cancelled.
-Concurrent transfers and iterator reservations can skew the estimate. A
-rendezvous channel has no buffer and reports `null`.
+`ChannelSnapshot.bufferTiming` measures time empty, partially filled and full
+from channel startup until drained or cancelled. It tracks the buffer itself,
+so items reserved by an iterator no longer count as buffered. A rendezvous
+channel has no buffer and reports `null`.
 
 `ExecutionSnapshot.cleanup` counts finished `onCleanup` and `onUndelivered`
 calls, including failed attempts. `totalNanos` adds their elapsed times, so

@@ -99,9 +99,9 @@ internal class Queue<T>(
     private val outstanding = AtomicLong()
     private val pendingCleanup = AtomicLong()
     private val discarded = connection.onUndelivered?.let { Channel<T>(Channel.UNLIMITED) }
-    private val channel = Channel<T>(connection.capacity, onUndeliveredElement = ::discard)
+    internal val channel = CheckpointChannel<T>(connection.capacity, ::discard)
 
-    // hasNext() removes an item from Kotlin's channel before next() hands it to the stage.
+    // hasNext() removes an item from the queue before next() hands it to the stage.
     private val reservations = ConcurrentHashMap.newKeySet<ChannelIterator<T>>()
     private val finishedProducers = AtomicInteger()
     private val finishedConsumers = AtomicInteger()
@@ -113,66 +113,11 @@ internal class Queue<T>(
     private val lastReceivedAt = AtomicReference<Instant?>()
 
     @Volatile private var status = ChannelStatus.OPEN
-    private val buffer = if (connection.capacity > 0) BufferClock() else null
-
-    private enum class Fill { EMPTY, PARTIAL, FULL, STOPPED }
-
-    private inner class BufferClock {
-        @Volatile private var fill: Fill? = Fill.STOPPED
-        private var since = 0L
-        private var empty = 0L
-        private var partial = 0L
-        private var full = 0L
-
-        @Synchronized fun start() {
-            since = System.nanoTime()
-            fill = Fill.EMPTY
-        }
-
-        private fun current(): Fill {
-            val remaining = outstanding.get()
-            if (status == ChannelStatus.CANCELLED || (status == ChannelStatus.DRAINING && remaining == 0L)) return Fill.STOPPED
-            val depth = remaining - pendingSends.get()
-            return when {
-                depth <= 0 -> Fill.EMPTY
-                depth >= connection.capacity -> Fill.FULL
-                else -> Fill.PARTIAL
-            }
-        }
-
-        fun update() {
-            if (fill != current()) account()
-        }
-
-        @Synchronized private fun account() {
-            val previous = checkNotNull(fill)
-            if (previous == Fill.STOPPED) return
-            // Racing updates must recheck under the lock until we publish the new depth bucket.
-            fill = null
-            val next = current()
-            val now = System.nanoTime()
-            val elapsed = now - since
-            when (previous) {
-                Fill.EMPTY -> empty += elapsed
-                Fill.PARTIAL -> partial += elapsed
-                Fill.FULL -> full += elapsed
-                Fill.STOPPED -> Unit
-            }
-            since = now
-            fill = next
-        }
-
-        @Synchronized fun snapshot(): BufferTiming {
-            account()
-            return BufferTiming(empty, partial, full)
-        }
-    }
 
     private fun discard(value: T) {
         outstanding.decrementAndGet()
-        buffer?.update()
         val queue = discarded ?: return
-        // Kotlin's undelivered-element hook cannot suspend, even during channel cancellation.
+        // Cancellation handlers cannot suspend.
         pendingCleanup.incrementAndGet()
         val result = queue.trySend(value)
         if (result.isFailure) {
@@ -185,7 +130,7 @@ internal class Queue<T>(
         scope: CoroutineScope,
         dag: DagScope,
     ) {
-        buffer?.start()
+        channel.startTiming()
         val queue = discarded ?: return
         val release = checkNotNull(connection.onUndelivered)
         val cleanup = CleanupContext(path, report, dag, deferFatal = true)
@@ -225,7 +170,7 @@ internal class Queue<T>(
         try {
             currentCoroutineContext().ensureActive()
         } catch (cancelled: CancellationException) {
-            // The native channel hasn't taken ownership yet, so its discard hook won't run.
+            // The queue hasn't taken ownership yet, so its discard hook won't run.
             discard(value)
             throw cancelled
         }
@@ -246,7 +191,6 @@ internal class Queue<T>(
         } finally {
             worker.end(pending, sentAt)
             pendingSends.decrementAndGet()
-            buffer?.update()
         }
     }
 
@@ -259,7 +203,7 @@ internal class Queue<T>(
         suspend fun hasNext(worker: Worker): Boolean {
             check(worker.stage.queue(connection) === this@Queue) { "Iterator for $path belongs to another execution" }
             currentCoroutineContext().ensureActive()
-            if (iterator in reservations) return true
+            if (owner != null) return true
             val pending = worker.begin(Operation.RECEIVE, path)
             pendingReceives.incrementAndGet()
             try {
@@ -280,7 +224,6 @@ internal class Queue<T>(
             val value = iterator.next()
             reservations.remove(iterator)
             outstanding.decrementAndGet()
-            buffer?.update()
             received.incrementAndGet()
             node.received.incrementAndGet(port)
             val now = Instant.now()
@@ -302,14 +245,12 @@ internal class Queue<T>(
         if (finishedProducers.incrementAndGet() == connection.producers.size) {
             channel.close()
             status = ChannelStatus.DRAINING
-            buffer?.update()
         }
     }
 
     internal fun cancel() {
         if (status == ChannelStatus.DRAINING && outstanding.get() == 0L) return
         status = ChannelStatus.CANCELLED
-        buffer?.update()
         try {
             channel.cancel()
             reservations.forEach { discard(it.next()) }
@@ -336,7 +277,7 @@ internal class Queue<T>(
             lastSentAt.get(),
             lastReceivedAt.get(),
             pendingCleanup.get(),
-            buffer?.snapshot(),
+            channel.timing(),
         )
     }
 }

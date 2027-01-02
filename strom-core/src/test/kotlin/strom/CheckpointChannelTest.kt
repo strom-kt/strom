@@ -3,144 +3,49 @@ package strom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-
-// Test-only reference model. A receiver either takes ownership under the lock or waits
-// for a state change. Wakeups never carry values, so cancellation cannot lose a handoff.
-private class CheckpointChannel<T : Any>(
-    private val capacity: Int,
-    private val discard: (T) -> Unit = {},
-) {
-    private class Pending<T>(
-        val value: T,
-    ) {
-        val accepted = CompletableDeferred<Unit>()
-    }
-
-    private val lock = Mutex()
-    private val buffered = ArrayDeque<T>()
-    private val senders = ArrayDeque<Pending<T>>()
-    private var changed = CompletableDeferred<Unit>()
-    private var paused = false
-    private var closed = false
-
-    private fun signal() {
-        val previous = changed
-        changed = CompletableDeferred()
-        previous.complete(Unit)
-    }
-
-    private fun acceptFirst(): T {
-        val sender = senders.removeFirst()
-        sender.accepted.complete(Unit)
-        return sender.value
-    }
-
-    suspend fun send(value: T) {
-        var waiting: Pending<T>? = null
-        try {
-            val pending = lock.withLock {
-                currentCoroutineContext().ensureActive()
-                check(!closed)
-                if (paused || buffered.size < capacity) {
-                    buffered.addLast(value)
-                    if (!paused) signal()
-                    return
-                }
-                val sender = Pending(value)
-                waiting = sender
-                senders.addLast(sender)
-                signal()
-                sender
-            }
-            pending.accepted.await()
-        } catch (failure: Throwable) {
-            val sender = waiting
-            if (sender == null || withContext(NonCancellable) { lock.withLock { senders.remove(sender) } }) {
-                discard(value)
-            }
-            throw failure
-        }
-    }
-
-    suspend fun receive(onPark: () -> Unit = {}): T? {
-        while (true) {
-            val wake = lock.withLock {
-                currentCoroutineContext().ensureActive()
-                when {
-                    paused -> {
-                        onPark()
-                    }
-
-                    buffered.isNotEmpty() -> {
-                        val item = buffered.removeFirst()
-                        if (buffered.size < capacity && senders.isNotEmpty()) {
-                            buffered.addLast(acceptFirst())
-                        }
-                        return item
-                    }
-
-                    senders.isNotEmpty() -> {
-                        return acceptFirst()
-                    }
-
-                    closed -> {
-                        return null
-                    }
-                }
-                changed
-            }
-            wake.await()
-        }
-    }
-
-    suspend fun pause() =
-        lock.withLock {
-            paused = true
-            while (senders.isNotEmpty()) buffered.addLast(acceptFirst())
-            signal()
-        }
-
-    // The coordinator must wait for producers to park or finish before capturing.
-    suspend fun capture() =
-        lock.withLock {
-            check(paused)
-            buffered.toList() to closed
-        }
-
-    suspend fun resume() =
-        lock.withLock {
-            paused = false
-            signal()
-        }
-
-    suspend fun close() =
-        lock.withLock {
-            check(senders.isEmpty())
-            closed = true
-            if (!paused) signal()
-        }
-}
+import kotlin.test.assertTrue
 
 class CheckpointChannelTest {
+    private suspend fun CheckpointChannel<Int>.receive(onPark: suspend () -> Unit = {}): Int? {
+        val cursor = iterator(onPark)
+        return if (cursor.hasNext()) cursor.next() else null
+    }
+
+    @Test
+    fun `a single reader sees each producer in order across pauses`() =
+        runBlocking {
+            withTimeout(30_000) {
+                val queue = CheckpointChannel<Int>(2)
+                val writers = List(4) { id ->
+                    launch(Dispatchers.Default) { repeat(500) { queue.send(it * 4 + id) } }
+                }
+                val next = IntArray(4)
+                repeat(2000) { index ->
+                    if (index % 47 == 0) {
+                        queue.pause()
+                        queue.resume()
+                    }
+                    val item = checkNotNull(queue.receive())
+                    assertEquals(next[item % 4]++, item / 4)
+                }
+                writers.forEach { it.join() }
+                assertEquals(List(4) { 500 }, next.toList())
+            }
+        }
+
     @Test
     fun `a stalled sink does not delay fan-out and capacity is enforced again after resume`() =
         runTest {
@@ -229,13 +134,35 @@ class CheckpointChannelTest {
             }.join()
             val first = launch(start = CoroutineStart.UNDISPATCHED) { queue.send(1) }
             first.cancelAndJoin()
-            val receiver = async(start = CoroutineStart.UNDISPATCHED) { queue.receive() }
             val second = launch(start = CoroutineStart.UNDISPATCHED) { queue.send(2) }
             queue.pause()
+            val receiver = async(start = CoroutineStart.UNDISPATCHED) { queue.receive() }
             receiver.cancelAndJoin()
             second.cancelAndJoin()
             assertEquals(listOf(0, 1), discarded)
             assertEquals(listOf(2), queue.capture().first)
+        }
+
+    @Test
+    fun `a cancelled handoff is discarded and a nullable reservation survives pause`() =
+        runTest {
+            val discarded = mutableListOf<Int?>()
+            val queue = CheckpointChannel<Int?>(1) { discarded.add(it) }
+            val reader = async(start = CoroutineStart.UNDISPATCHED) { queue.iterator().hasNext() }
+            queue.send(1)
+            reader.cancelAndJoin()
+            assertEquals(listOf<Int?>(1), discarded)
+            queue.send(null)
+            val cursor = queue.iterator()
+            assertTrue(cursor.hasNext())
+            queue.send(2)
+            queue.pause()
+            assertEquals(listOf(2), queue.capture().first)
+            queue.resume()
+            assertTrue(cursor.hasNext())
+            assertNull(cursor.next())
+            queue.cancel()
+            assertEquals(listOf<Int?>(1, 2), discarded)
         }
 
     @Test

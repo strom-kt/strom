@@ -325,7 +325,7 @@ public class NodeSnapshot internal constructor(
             ?: throw NoSuchElementException("No stage or DAG at $path/$name")
 }
 
-/** Time by estimated buffer depth, from DAG channel startup until drained or cancelled. */
+/** Time by actual buffer occupancy, from DAG channel startup until drained or cancelled. */
 public class BufferTiming internal constructor(
     public val emptyNanos: Long,
     public val partialNanos: Long,
