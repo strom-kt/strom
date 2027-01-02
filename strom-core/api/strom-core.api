@@ -126,6 +126,7 @@ public final class strom/DagExecution {
 	public final fun getId ()Ljava/util/UUID;
 	public final fun getTopology ()Lstrom/DagTopology;
 	public final fun snapshot ()Lstrom/ExecutionSnapshot;
+	public final fun withPaused (Lkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class strom/DagExecutionException : java/lang/RuntimeException {
@@ -289,6 +290,7 @@ public abstract interface class strom/Stage {
 
 public final class strom/StageBuilder {
 	public final fun from (Lstrom/Connection;)Lstrom/Input;
+	public final fun from (Lstrom/Connection;Z)Lstrom/Input;
 	public final fun resource (Lkotlin/jvm/functions/Function2;)Lstrom/Resource;
 	public final fun to (Lstrom/Connection;)Lstrom/Output;
 	public final fun work (Lkotlin/jvm/functions/Function2;)Lstrom/Stage;
@@ -338,6 +340,7 @@ public final class strom/Work {
 public final class strom/WorkerScope : strom/CleanupScope {
 	public final fun addProgress (J)V
 	public static synthetic fun addProgress$default (Lstrom/WorkerScope;JILjava/lang/Object;)V
+	public final fun pauseIfRequested (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setProgressTotal (J)V
 }
 

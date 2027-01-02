@@ -49,6 +49,42 @@ public class DagExecution internal constructor(
     public fun cancel(): Unit = job.cancel()
 
     /**
+     * Wait for all workers to finish or park, then run [block] and its children before resuming.
+     * Returns false if execution finishes before the pause. Only one pause may be active.
+     * Call from outside the execution. Sources must call [WorkerScope.pauseIfRequested];
+     * sends can exceed capacity until workers park. Use `withTimeout` to bound the wait.
+     * This is an in-memory pause, not a durable checkpoint.
+     */
+    public suspend fun withPaused(block: suspend CoroutineScope.() -> Unit): Boolean =
+        coroutineScope {
+            check(coroutineContext[Worker]?.report !== report) { "Cannot pause an execution from its own worker" }
+            if (!job.isActive) return@coroutineScope false
+            val request = PauseRequest(coroutineContext.job)
+            check(report.pause.compareAndSet(null, request)) { "A pause is already in progress" }
+            val completion = job.invokeOnCompletion { request.changed.close() }
+            try {
+                // Cancellation can start between the initial job check and publishing this request.
+                if (report.stopping) return@coroutineScope false
+                channels.forEach { it.channel.pause() }
+                while (!root.settled(request) || channels.any { !it.cleanupIdle }) {
+                    val change = request.changed.receiveCatching()
+                    change.exceptionOrNull()?.let { throw it }
+                    if (change.isClosed) return@coroutineScope false
+                }
+                if (request.parked.isEmpty()) return@coroutineScope false
+                channels.forEach { it.checkReservations() }
+                coroutineContext.ensureActive()
+                coroutineScope(block)
+                true
+            } finally {
+                completion.dispose()
+                channels.forEach { it.channel.resume() }
+                report.pause.set(null)
+                request.released.complete(Unit)
+            }
+        }
+
+    /**
      * Samples the execution without waiting for completion. Live counters can briefly disagree
      * because nodes and channels are sampled separately. Once [ExecutionSnapshot.isFinal] is true,
      * subsequent calls return the same immutable snapshot.
@@ -137,6 +173,10 @@ public class Failure internal constructor(
 
 internal class ExecutionReport {
     val id: UUID = UUID.randomUUID()
+    val pause = AtomicReference<PauseRequest?>()
+
+    @Volatile var stopping = false
+        private set
     val firstFailure = AtomicReference<Failure?>(null)
     val cleanupFailures = AtomicReference(CleanupFailures())
     val callbacks = AtomicLong()
@@ -148,9 +188,21 @@ internal class ExecutionReport {
     private var fatalCount = 0
     private lateinit var execution: Job
 
+    fun signalPause() {
+        val request = pause.get() ?: return
+        request.changed.trySend(Unit)
+    }
+
+    @OptIn(InternalCoroutinesApi::class)
     suspend fun execute(root: Node): Unit =
         coroutineScope {
             execution = coroutineContext.job
+            execution.invokeOnCompletion(onCancelling = true) { cause ->
+                if (cause != null) {
+                    stopping = true
+                    pause.get()?.caller?.cancel()
+                }
+            }
             root.execute(this@ExecutionReport)
         }
 
@@ -443,6 +495,17 @@ internal class Node(
     @Suppress("UNCHECKED_CAST")
     fun <T> queue(connection: Connection<T>): Queue<T> = queues[connection.index] as Queue<T>
 
+    // If the last worker or child finished, the node is still responsible for cleanup
+    // and closing its outputs. Wait for the node itself in that case.
+    fun settled(request: PauseRequest): Boolean {
+        if (status == Status.COMPLETED) return finishedAt != null
+        if (plan.operation != null) {
+            return invocations.any { it in request.parked } &&
+                invocations.all { it in request.parked || it.completed }
+        }
+        return children.all { it.settled(request) } && children.any { it.status != Status.COMPLETED }
+    }
+
     suspend fun execute(
         report: ExecutionReport,
         parent: DagScope? = null,
@@ -467,6 +530,7 @@ internal class Node(
             throw failure
         } finally {
             finishedAt = Instant.now()
+            report.signalPause()
         }
     }
 

@@ -1,12 +1,26 @@
 package strom
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
+
+// A timed read can signal a pause only before reserving an item. Its parent owns the
+// partial batch and must stop racing the deadline before acknowledging the pause.
+internal class TimedRead : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<TimedRead>
+
+    class Paused(
+        val request: PauseRequest,
+    ) : Exception()
+}
 
 /**
  * Each worker sends up to `size` items at a time and flushes its partial batch on normal input exhaustion.
@@ -60,34 +74,50 @@ public class Batch<T>(
                     if (buffer.size == size) flush()
                 }
             } else {
-                coroutineScope {
-                    val iterator = input.iterator()
-                    var deadline: Deferred<Unit>? = null
+                val scope = CoroutineScope(currentCoroutineContext())
+                val iterator = input.iterator()
+                var deadline: Deferred<Unit>? = null
+                try {
                     while (true) {
                         val timer = deadline
                         val available = if (timer == null) {
                             iterator.hasNext()
                         } else {
                             // Keep the receive alive across a flush. Cancelling it could discard a racing item.
-                            val pending = async(start = CoroutineStart.UNDISPATCHED) { iterator.hasNext() }
-                            select {
+                            var pause: PauseRequest? = null
+                            val pending = scope.async(TimedRead(), start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    iterator.hasNext()
+                                } catch (signal: TimedRead.Paused) {
+                                    pause = signal.request
+                                    null
+                                }
+                            }
+                            val result = select<Boolean?> {
                                 timer.onAwait {
                                     flush()
+                                    deadline = null
                                     pending.await()
                                 }
                                 pending.onAwait { it }
                             }
+                            if (result == null) {
+                                checkNotNull(pause).park(timer)
+                                continue
+                            }
+                            result
                         }
                         if (!available) break
                         buffer.add(iterator.next())
                         if (buffer.size == size) {
-                            deadline?.cancel()
+                            deadline?.cancelAndJoin()
                             deadline = null
                             flush()
                         } else if (buffer.size == 1) {
-                            deadline = async(start = CoroutineStart.UNDISPATCHED) { delay(maxWait) }
+                            deadline = scope.async(start = CoroutineStart.UNDISPATCHED) { delay(maxWait) }
                         }
                     }
+                } finally {
                     deadline?.cancel()
                 }
             }

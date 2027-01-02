@@ -91,7 +91,22 @@ public class StageScope internal constructor(
 /** Each worker has its own cleanup stack. */
 public class WorkerScope internal constructor(
     private val stage: StageScope,
+    private val worker: Worker,
 ) : CleanupScope(stage) {
+    /**
+     * Cooperate with [DagExecution.withPaused] at a safe boundary, e.g. between source records.
+     * Call directly in `work` after joining children and updating state. Sends do not pause.
+     * An in-memory resume continues here; this does not persist the coroutine or its locals.
+     */
+    public suspend fun pauseIfRequested() {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        check(context[Worker] === worker && worker.canUsePortsOf(worker.stage.plan)) { "Pause only inside the owning worker" }
+        worker.report.pause
+            .get()
+            ?.park()
+    }
+
     /** Set or revise the nonnegative total for all workers without resetting their shared count. */
     public fun setProgressTotal(total: Long): Unit = stage.setProgressTotal(total)
 

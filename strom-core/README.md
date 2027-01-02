@@ -97,7 +97,8 @@ concurrent requests.
 for each execution. A stage accesses the queue through a port: `from(idsChannel)`
 returns an `Input<Int>` and `to(idsChannel)` returns an `Output<Int>`. The queue holds
 64 items by default. With `capacity = 0`, each send waits for a receiver
-instead of buffering an item (a rendezvous).
+instead of buffering an item (a rendezvous). An explicit [pause](#pause-a-running-execution)
+temporarily relaxes both limits.
 
 **Send or receive only in `work`.** Helpers and child coroutines running under that worker
 can use its ports. Strom checks port access at runtime and rejects sends and
@@ -234,6 +235,56 @@ failed child can cancel the coroutine waiting inside the same scope before
 `await()` resumes. In that case, `await()` throws `CancellationException`,
 but the enclosing `coroutineScope` propagates the original `DagExecutionException`.
 The same catch placement works with `products.start(this, registry)`.
+
+### Pause a running execution
+
+`withPaused` (available in 0.7.0 development builds) waits for workers to reach
+safe boundaries or finish, including pending cleanup. Call it from outside the
+execution. It returns `false` without running the block if the run finishes first.
+
+```kotlin
+val execution = products.start(this)
+execution.withPaused {
+    println(execution.snapshot().format())
+}
+execution.await()
+```
+
+`from(channel)` parks a worker before its next receive. A worker already processing
+an item can finish it. **Sends never pause the worker.** Sources and long loops
+should call `pauseIfRequested()` regularly, after updating their state:
+
+```kotlin
+work {
+    for (id in 1..100) {
+        ids.send(id)
+        addProgress()
+        pauseIfRequested()
+    }
+}
+```
+
+While workers reach these boundaries, even full or rendezvous channels accept
+additional messages in memory. Size the work between boundaries accordingly.
+After resume, new sends wait for the backlog to drain below the configured
+capacity. Repeated pauses can add to a backlog that hasn't drained yet.
+
+Use `from(channel, pausable = false)` when a group of reads must finish together,
+then call `pauseIfRequested()` yourself. A read from an empty nonpausable input
+can wait indefinitely if its producer has parked. The default has no timeout;
+wrap `withPaused` in `withTimeout` or `withTimeoutOrNull` to bound it.
+
+Pause directly in `work`, outside nested coroutine scopes and after joining
+children. Consume any item reserved by `hasNext()` with `next()` first. Strom
+rejects unsafe pauses and overlapping requests with `IllegalStateException`.
+`Batch` coordinates its own timed reads. A deadline can expire while paused,
+but the batch won't flush until work resumes.
+
+Strom releases the pause even if the caller times out or the block throws.
+Normal coroutine cancellation still applies. Don't wait for the execution to
+finish inside its pause block. **This is an in-memory pause only.** Workers
+continue where they stopped. No coroutine, local state or messages are saved
+to disk, and this API does not provide crash recovery.
 
 ### Run independent executions
 

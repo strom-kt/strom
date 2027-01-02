@@ -172,6 +172,7 @@ public class DagBuilder internal constructor(
     /**
      * Only stages in this DAG or its descendants can connect to this channel.
      * Full channels suspend senders. A capacity of zero requires a receiver for each send.
+     * [DagExecution.withPaused] temporarily admits additional messages in memory while workers park.
      * The last producer closes the channel for sends; consumers can still drain it.
      * For discarded items, up to [cleanupWorkers] callbacks
      * run concurrently before the owning DAG cleans up. [onUndelivered] may suspend.
@@ -255,11 +256,17 @@ public class StageBuilder internal constructor(
     }
 
     /** Declares an input for this stage's workers. All readers of [channel] compete for the same items. */
-    public fun <T> from(channel: Connection<T>): Input<T> {
+    public fun <T> from(channel: Connection<T>): Input<T> = from(channel, pausable = true)
+
+    /** Set [pausable] to false to finish a group of reads before calling [WorkerScope.pauseIfRequested] yourself. */
+    public fun <T> from(
+        channel: Connection<T>,
+        pausable: Boolean,
+    ): Input<T> {
         checkPort(channel)
         require(node.inputs.add(channel)) { "Stage ${node.path} already declares an input from ${channel.path}" }
         channel.consumers.add(node)
-        return channel.input(node, node.inputs.size - 1)
+        return channel.input(node, node.inputs.size - 1, pausable)
     }
 
     /** Declares an output for this stage's workers. Strom closes the channel automatically. */

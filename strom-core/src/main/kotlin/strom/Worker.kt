@@ -1,7 +1,9 @@
 package strom
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import java.time.Instant
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -59,7 +61,17 @@ internal class Worker(
 
     fun canUsePortsOf(node: NodePlan): Boolean = stage.plan === node && working
 
-    private var status = Status.PENDING
+    lateinit var report: ExecutionReport
+        private set
+    private lateinit var workJob: Job
+
+    fun canPark(
+        job: Job,
+        timer: Job?,
+    ): Boolean = job === workJob && job.children.none { it !== timer }
+
+    @Volatile private var status = Status.PENDING
+    val completed: Boolean get() = status == Status.COMPLETED
     private var startedAt: Instant? = null
     private var finishedAt: Instant? = null
     private var lastProgressAt: Instant? = null
@@ -97,9 +109,13 @@ internal class Worker(
             since = System.nanoTime()
             working = true
         }
-        val scope = WorkerScope(parent)
+        this.report = report
+        val scope = WorkerScope(parent, this)
         try {
-            report.runScope(path) { work.block(scope) }
+            report.runScope(path) {
+                workJob = coroutineContext.job
+                work.block(scope)
+            }
         } finally {
             synchronized(this) {
                 account()
@@ -115,6 +131,7 @@ internal class Worker(
                 finishedAt = Instant.now()
                 status = outcome
             }
+            report.signalPause()
         }
     }
 

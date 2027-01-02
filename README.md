@@ -24,7 +24,7 @@ If you only need the final snapshot, `run()` starts an execution and waits for i
 
 - `dag()` validates the wiring once. Concurrent executions of the same DAG get their own queues and per-run resources.
 - Each delivered item goes to one consumer, even when several workers or stages share a channel.
-- A full channel suspends senders until consumers make room. When all producers finish successfully, the channel closes and consumers can drain it.
+- A full channel suspends senders until consumers make room, except during an [explicit pause](strom-core/README.md#pause-a-running-execution). When all producers finish successfully, the channel closes and consumers can drain it.
 - An unhandled worker failure cancels the entire run. Cancellation does not guarantee that buffered items will be processed.
 - Strom runs registered cleanup callbacks on success, failure and cancellation. It records cleanup failures in the execution snapshot.
 

@@ -72,6 +72,7 @@ public class Connection<T> internal constructor(
     internal fun input(
         node: NodePlan,
         port: Int,
+        pausable: Boolean,
     ) = Input<T> {
         // iterator() is synchronous. Bind to the active execution on the first hasNext().
         object : ChannelIterator<T> {
@@ -81,7 +82,7 @@ public class Connection<T> internal constructor(
                 val worker = requireWorker(node)
                 val current = cursor ?: worker.stage
                     .queue(this@Connection)
-                    .Cursor(port)
+                    .Cursor(port, pausable)
                     .also { cursor = it }
                 return current.hasNext(worker)
             }
@@ -103,6 +104,12 @@ internal class Queue<T>(
 
     // hasNext() removes an item from the queue before next() hands it to the stage.
     private val reservations = ConcurrentHashMap.newKeySet<ChannelIterator<T>>()
+    val cleanupIdle: Boolean get() = pendingCleanup.get() == 0L
+
+    fun checkReservations() {
+        check(reservations.isEmpty()) { "Cannot pause with a reserved item on $path. Call next() before pausing." }
+    }
+
     private val finishedProducers = AtomicInteger()
     private val finishedConsumers = AtomicInteger()
     private val sent = AtomicLong()
@@ -147,7 +154,7 @@ internal class Queue<T>(
                         } finally {
                             report.cleanupNanos.addAndGet(System.nanoTime() - start)
                             report.undelivered.incrementAndGet()
-                            pendingCleanup.decrementAndGet()
+                            if (pendingCleanup.decrementAndGet() == 0L) report.signalPause()
                         }
                     }
                 }
@@ -196,8 +203,9 @@ internal class Queue<T>(
 
     inner class Cursor(
         private val port: Int,
+        pausable: Boolean,
     ) {
-        private val iterator = channel.iterator()
+        private val iterator = if (pausable) channel.iterator { report.pause.get()?.park() } else channel.iterator(null)
         private var owner: Worker? = null
 
         suspend fun hasNext(worker: Worker): Boolean {
